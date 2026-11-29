@@ -23,6 +23,8 @@ PAIRS = {
 TIMEFRAME_LABEL = "1 Minute"
 YF_INTERVAL = "1m"
 EXPIRY_SECONDS = 60
+ADVANCE_LEAD_SECONDS = 22   # Rule 7: 20-25 sec pehle Telegram par bheje taki log trade le sakein
+TRADE_GAP_SECONDS = 300     # Rule 7: Har trade ke beech 5 min (300 sec) ka gap
 
 def get_target_channels():
     channels = set()
@@ -103,12 +105,22 @@ def create_laptop_chart(df, pair_name, filename="chart.png"):
 
 def run_bot(max_runtime_minutes=330):
     start_time = time.time()
+    last_trade_time = 0.0
+
     while (time.time() - start_time) < max_runtime_minutes * 60:
+        elapsed_since_trade = time.time() - last_trade_time
+        if last_trade_time > 0 and elapsed_since_trade < TRADE_GAP_SECONDS:
+            time.sleep(min(15, TRADE_GAP_SECONDS - elapsed_since_trade))
+            continue
+
         for pair_name, ticker in PAIRS.items():
+            elapsed_since_trade = time.time() - last_trade_time
+            if last_trade_time > 0 and elapsed_since_trade < TRADE_GAP_SECONDS:
+                break
+
             try:
                 direction, df = analyze_pair(pair_name, ticker)
                 if direction and df is not None:
-                    entry_price = float(df["Close"].iloc[-1])
                     create_laptop_chart(df, pair_name, "chart.png")
 
                     signal_text = (
@@ -116,11 +128,20 @@ def run_bot(max_runtime_minutes=330):
                         f"PAIR NAME -: {pair_name}\n\n"
                         f"TIME FRAME -: {TIMEFRAME_LABEL}\n\n"
                         f"DIRECTION -: {direction}\n\n"
+                        f"⏳ ENTRY WINDOW -: Get Ready (~{ADVANCE_LEAD_SECONDS}s Pre-Alert)\n\n"
                         f"⚠️ MONEY MANAGEMENT RULE:\n"
                         f"Always use proper risk management (Max 2% to 5% of your total capital per trade). "
                         f"Stick to a disciplined martingale plan only if your strategy requires it, and never chase losses blindly! 🚀💰"
                     )
                     send_photo_to_all("chart.png", signal_text)
+
+                    # 20-25 sec ka window taaki members trade le sakein, phir entry price capture aur expiry wait
+                    time.sleep(ADVANCE_LEAD_SECONDS)
+
+                    df_entry = yf.download(ticker, period="1d", interval=YF_INTERVAL, progress=False)
+                    if isinstance(df_entry.columns, pd.MultiIndex):
+                        df_entry.columns = df_entry.columns.get_level_values(0)
+                    entry_price = float(df_entry["Close"].dropna().iloc[-1])
 
                     time.sleep(EXPIRY_SECONDS)
 
@@ -148,11 +169,12 @@ def run_bot(max_runtime_minutes=330):
                         f"Proper money management (2%-5%) aur compound discipline hi long-term success ki key hai! 🚀💰"
                     )
                     send_photo_to_all(result_img, result_text)
-                    time.sleep(120)
+
+                    last_trade_time = time.time()
+                    break
             except Exception as e:
                 print(f"Error on {pair_name}:", e)
         time.sleep(20)
 
 if __name__ == "__main__":
     run_bot()
-  
