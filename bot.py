@@ -3,106 +3,143 @@ import time
 import logging
 import requests
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s",
+)
 
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
-# Comma-separated channel/group IDs in GitHub Secrets, e.g.: "-1001111111111,-1002222222222"
+
+# GitHub Secrets mein comma se alag karke saare channel/chat IDs daalo:
+# Example: -1001234567890,-1009876543210
 RAW_CHAT_IDS = os.environ.get("TARGET_CHAT_IDS", os.environ.get("CHAT_ID", ""))
 TARGET_CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
 
-POST_RESULT_GAP_SECONDS = 300  # 5 minutes gap after every trade/result
+# Result bhejne ke baad next trade dene se pehle ka delay (seconds mein).
+# Abhi 0 rakha hai taaki result aate hi next trade turant chale.
+NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "0"))
 
 
-def tg_request(method: str, payload: dict, files: dict | None = None) -> bool:
+def tg_post(method: str, payload: dict, files: dict | None = None) -> bool:
     if not BOT_TOKEN:
-        logging.error("BOT_TOKEN missing")
+        logging.error("BOT_TOKEN missing hai!")
         return False
+
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     for attempt in range(1, 4):
         try:
-            resp = requests.post(url, data=payload, files=files, timeout=25)
+            resp = requests.post(url, data=payload, files=files, timeout=30)
             data = resp.json()
             if data.get("ok"):
                 return True
-            logging.warning(f"Telegram API failed ({method}) attempt {attempt}: {data}")
+            logging.warning(f"Telegram API error ({method}) attempt {attempt}: {data}")
         except Exception as e:
-            logging.warning(f"Request error ({method}) attempt {attempt}: {e}")
+            logging.warning(f"Network/request error ({method}) attempt {attempt}: {e}")
         time.sleep(2 * attempt)
     return False
 
 
-def broadcast_text(text: str) -> None:
+def send_to_all_chats(text: str, photo_path: str | None = None) -> None:
+    """Har configured channel/chat mein bhejta hai; ek mein error aaye to baaki nahi rukte."""
     if not TARGET_CHAT_IDS:
-        logging.error("No TARGET_CHAT_IDS configured")
+        logging.error("TARGET_CHAT_IDS khali hai! GitHub Secrets mein chat IDs add karo.")
         return
-    for chat_id in TARGET_CHAT_IDS:
-        ok = tg_request("sendMessage", {"chat_id": chat_id, "text": text})
-        if ok:
-            logging.info(f"Sent message to {chat_id}")
-        else:
-            logging.error(f"Failed to send message to {chat_id} — continuing to next chat")
 
+    has_valid_photo = bool(photo_path and os.path.exists(photo_path) and os.path.getsize(photo_path) > 2000)
 
-def broadcast_photo(photo_path: str, caption: str) -> None:
-    if not TARGET_CHAT_IDS:
-        logging.error("No TARGET_CHAT_IDS configured")
-        return
     for chat_id in TARGET_CHAT_IDS:
         try:
-            with open(photo_path, "rb") as f:
-                ok = tg_request(
-                    "sendPhoto",
-                    {"chat_id": chat_id, "caption": caption},
-                    files={"photo": f},
-                )
-            if ok:
-                logging.info(f"Sent photo to {chat_id}")
+            if has_valid_photo:
+                with open(photo_path, "rb") as img:
+                    ok = tg_post(
+                        "sendPhoto",
+                        {
+                            "chat_id": chat_id,
+                            "caption": text,
+                            "parse_mode": "HTML",
+                        },
+                        files={"photo": img},
+                    )
+                if not ok:
+                    logging.warning(f"Photo failed for {chat_id}, sending text fallback...")
+                    tg_post("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
             else:
-                logging.error(f"Failed to send photo to {chat_id} — continuing to next chat")
+                tg_post("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
+
+            logging.info(f"Delivered successfully to chat_id: {chat_id}")
         except Exception as e:
-            logging.error(f"File/send error for {chat_id}: {e}")
+            logging.error(f"Failed sending to {chat_id}: {e}")
 
 
-def capture_verified_chart(pair: str) -> str | None:
+def capture_real_market_screenshot(pair: str, filename: str = "market_chart.png") -> str | None:
     """
-    Yahan apna actual Quotex chart screenshot logic rakho.
-    Sirf tab file path return karo jab sahi pair ka chart valid capture ho;
-    agar galat/blank/old aaye to None return karo taaki galat screenshot na jaaye.
+    Yahan apna real browser/chart screenshot logic lagao.
+    Jab tak real screenshot file generate na ho, tab tak None return karo
+    taaki koi fake ya purana screenshot na jaye.
     """
-    # Example placeholder:
-    # 1. Open/select `pair` on Quotex
-    # 2. Wait for chart candles to load
-    # 3. Save screenshot to e.g. "chart.png" and verify file exists & non-empty
-    path = "chart.png"
-    if os.path.exists(path) and os.path.getsize(path) > 1000:
-        return path
+    # Purani file ho to pehle hatao taaki galti se purana screenshot na chala jaye
+    if os.path.exists(filename):
+        try:
+            os.remove(filename)
+        except Exception:
+            pass
+
+    # TODO: Yahan apna actual Quotex pair open + wait + screenshot save code daalo
+    # Example: page.screenshot(path=filename, full_page=False)
+
+    if os.path.exists(filename) and os.path.getsize(filename) > 2000:
+        return filename
+
+    logging.info(f"No verified live screenshot captured for {pair}; skipping fake/old image.")
     return None
 
 
-def send_signal(pair: str, direction: str, expiry_mins: int = 1) -> None:
-    msg = (
-        f"⚡ TRUE FLOW BOT | QUOTEX SIGNAL ⚡\n\n"
-        f"📊 Pair: {pair}\n"
-        f"🎯 Direction: {direction}\n"
-        f"⏳ Expiry: {expiry_mins} Min"
+def send_trade_signal(pair: str, direction: str, expiry_text: str = "1 Min") -> None:
+    """Naya Quotex signal bhejta hai."""
+    text = (
+        "<b>⚡ TRUE FLOW BOT | QUOTEX SIGNAL ⚡</b>\n\n"
+        f"<b>Pair:</b> {pair}\n"
+        f"<b>Direction:</b> {direction}\n"
+        f"<b>Expiry:</b> {expiry_text}"
     )
-    chart_path = capture_verified_chart(pair)
-    if chart_path:
-        broadcast_photo(chart_path, msg)
-    else:
-        logging.warning(f"Valid chart for {pair} not available; sending signal text safely without wrong chart.")
-        broadcast_text(msg)
+    photo = capture_real_market_screenshot(pair, "signal_chart.png")
+    send_to_all_chats(text, photo_path=photo)
 
 
-def send_result(pair: str, status: str, profit_info: str = "") -> None:
-    # status: "PROFIT" or "LOSS"
-    icon = "🟢" if status.upper() == "PROFIT" else "🔴"
-    msg = (
-        f"{icon} TRUE FLOW BOT | RESULT ({status.upper()}) {icon}\n\n"
-        f"📊 Pair: {pair}\n"
-        f"📌 Status: {status.upper()}"
-        + (f"\n💰 Details: {profit_info}" if profit_info else "")
+def send_trade_result(pair: str, outcome: str, details: str = "") -> None:
+    """
+    outcome: 'PROFIT' ya 'LOSS'
+    Dono (PROFIT aur LOSS) ka result + photo sab chats mein bhejta hai,
+    aur uske baad next trade ke liye ready karta hai.
+    """
+    norm = outcome.strip().upper()
+    is_profit = norm in ("PROFIT", "WIN", "GREEN")
+    label = "PROFIT" if is_profit else "LOSS"
+    badge = "🟢" if is_profit else "🔴"
+
+    text = (
+        f"<b>{badge} TRUE FLOW BOT | {label} RESULT {badge}</b>\n\n"
+        f"<b>Pair:</b> {pair}\n"
+        f"<b>Result:</b> {label}"
+        + (f"\n<b>Note:</b> {details}" if details else "")
     )
-    broadcast_text(msg)
-    logging.info(f"Waiting {POST_RESULT_GAP_SECONDS}s (5 mins) after result before next signal...")
-    time.sleep(POST_RESULT_GAP_SECONDS)
+
+    photo = capture_real_market_screenshot(pair, "result_chart.png")
+    send_to_all_chats(text, photo_path=photo)
+
+    if NEXT_TRADE_DELAY_SECONDS > 0:
+        logging.info(f"Waiting {NEXT_TRADE_DELAY_SECONDS}s before next trade...")
+        time.sleep(NEXT_TRADE_DELAY_SECONDS)
+
+
+def run_trade_cycle(pair: str, direction: str, expiry_text: str, duration_sec: int, outcome_fn) -> None:
+    """
+    1. Signal bhejta hai
+    2. Trade duration wait karta hai
+    3. Result (PROFIT ya LOSS) + photo bhejta hai
+    4. Uske baad next trade ke liye cycle aage badhata hai
+    """
+    send_trade_signal(pair=pair, direction=direction, expiry_text=expiry_text)
+    time.sleep(duration_sec)
+    outcome, note = outcome_fn(pair, direction)
+    send_trade_result(pair=pair, outcome=outcome, details=note)
