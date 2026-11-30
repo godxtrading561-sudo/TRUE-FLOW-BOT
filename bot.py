@@ -25,11 +25,14 @@ MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "3"))
 # Agar tumne apni custom photo ka path env variable mein set kiya hai to usko use karega
 CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
 
+# OTC aur Live dono pairs ek saath
 PAIRS = [
-    "USDJPY",
+    "USDJPY-OTC",
     "EURUSD",
-    "GBPUSD",
+    "GBPUSD-OTC",
     "AUDCAD",
+    "NZDUSD-OTC",
+    "USDCHF",
 ]
 DIRECTIONS = ["CALL", "PUT"]
 
@@ -105,14 +108,22 @@ def get_user_provided_photo(candidates: list[str]) -> str | None:
     return None
 
 
+def classify_market(pair: str) -> tuple[str, str]:
+    clean = pair.strip().upper()
+    if "-OTC" in clean or " OTC" in clean:
+        return clean, "OTC"
+    return clean, "LIVE"
+
+
 def send_trade_signal(pair: str, direction: str, time_frame: str = "1 Minute") -> None:
+    formatted_pair, market_type = classify_market(pair)
     dir_clean = direction.strip().upper()
     is_put = "PUT" in dir_clean
     dir_badge = "🔴 PUT" if is_put else "🟢 CALL"
 
     text = (
-        "📊 <b>TRADE SIGNAL SETUP</b>\n\n"
-        f"<b>PAIR NAME -:</b> {pair}\n\n"
+        f"📊 <b>TRADE SIGNAL SETUP ({market_type})</b>\n\n"
+        f"<b>PAIR NAME -:</b> {formatted_pair}\n\n"
         f"<b>TIME FRAME -:</b> {time_frame}\n\n"
         f"<b>DIRECTION -:</b> {dir_badge}\n\n"
         "⏳ <b>ENTRY WINDOW -:</b> Get Ready (~22s Pre-Alert)\n\n"
@@ -125,6 +136,8 @@ def send_trade_signal(pair: str, direction: str, time_frame: str = "1 Minute") -
     photo = get_user_provided_photo([
         "signal_photo.png",
         "signal_photo.jpg",
+        "otc_signal_photo.png",
+        "otc_signal_photo.jpg",
         "signal.png",
         "signal.jpg",
         "custom_photo.png",
@@ -136,6 +149,7 @@ def send_trade_signal(pair: str, direction: str, time_frame: str = "1 Minute") -
 
 
 def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
+    formatted_pair, market_type = classify_market(pair)
     norm = outcome.strip().upper()
     is_profit = norm in ("PROFIT", "WIN", "GREEN", "ITM")
 
@@ -147,7 +161,8 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         acc_line = accuracy or "SL / Market reversal"
 
     text = (
-        "📊 <b>TRADE RESULT UPDATE</b>\n\n"
+        f"📊 <b>TRADE RESULT UPDATE ({market_type})</b>\n\n"
+        f"<b>PAIR NAME -:</b> {formatted_pair}\n\n"
         f"<b>TRADE RESULT -:</b> {result_line}\n\n"
         f"<b>TRADE ACCURACY -:</b> {acc_line}\n\n"
         "💡 <b>PRO TIP:</b> Market mein losses bhi trading ka part hote hain. "
@@ -159,6 +174,8 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         photo_candidates = [
             "profit_photo.png",
             "profit_photo.jpg",
+            "otc_profit_photo.png",
+            "otc_profit_photo.jpg",
             "result_photo.png",
             "result_photo.jpg",
             "custom_photo.png",
@@ -170,6 +187,8 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         photo_candidates = [
             "loss_photo.png",
             "loss_photo.jpg",
+            "otc_loss_photo.png",
+            "otc_loss_photo.jpg",
             "result_photo.png",
             "result_photo.jpg",
             "custom_photo.png",
@@ -189,7 +208,7 @@ def determine_outcome(cycle_index: int) -> tuple[str, str]:
 
 
 def main() -> None:
-    logging.info("TRUE FLOW BOT start ho gaya...")
+    logging.info("TRUE FLOW BOT (OTC + LIVE) start ho gaya...")
     if not TARGET_CHAT_IDS:
         logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
         return
