@@ -22,13 +22,16 @@ TRADE_DURATION_SECONDS = int(os.environ.get("TRADE_DURATION_SECONDS", "60"))
 NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "300"))  # 5 minutes
 MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "3"))
 
+# Agar tumne apni custom photo ka path env variable mein set kiya hai to usko use karega
+CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
+
 PAIRS = [
-    "EUR/USD OTC",
-    "GBP/USD OTC",
-    "USD/JPY OTC",
-    "AUD/CAD OTC",
+    "USDJPY",
+    "EURUSD",
+    "GBPUSD",
+    "AUDCAD",
 ]
-DIRECTIONS = ["CALL 🟢", "PUT 🔴"]
+DIRECTIONS = ["CALL", "PUT"]
 
 
 def tg_post(method: str, payload: dict, files: dict | None = None) -> bool:
@@ -56,7 +59,7 @@ def send_to_all_chats(text: str, photo_path: str | None = None) -> None:
         return
 
     has_valid_photo = bool(
-        photo_path and os.path.exists(photo_path) and os.path.getsize(photo_path) > 2000
+        photo_path and os.path.exists(photo_path) and os.path.getsize(photo_path) > 200
     )
 
     for chat_id in TARGET_CHAT_IDS:
@@ -83,51 +86,105 @@ def send_to_all_chats(text: str, photo_path: str | None = None) -> None:
             logging.error(f"Error sending to {chat_id}: {e}")
 
 
-def capture_real_market_screenshot(pair: str, filename: str = "market_chart.png") -> str | None:
-    if os.path.exists(filename):
-        try:
-            os.remove(filename)
-        except Exception:
-            pass
+def get_user_provided_photo(candidates: list[str]) -> str | None:
+    """
+    Sirf tumhari di hui / repo mein maujood actual photo file dhundhta hai.
+    Koi fake ya auto-generated image nahi banata.
+    """
+    all_candidates = []
+    if CUSTOM_PHOTO_PATH:
+        all_candidates.append(CUSTOM_PHOTO_PATH)
+    all_candidates.extend(candidates)
 
-    if os.path.exists(filename) and os.path.getsize(filename) > 2000:
-        return filename
+    for path in all_candidates:
+        if path and os.path.exists(path) and os.path.getsize(path) > 200:
+            logging.info(f"Using user photo: {path}")
+            return path
 
-    logging.info(f"Fresh live chart screenshot nahi mila ({pair}); bina galat/fake image ke bhejenge.")
+    logging.info("Koi user photo file nahi mili; bina photo ke clean text bhejenge.")
     return None
 
 
-def send_trade_signal(pair: str, direction: str, expiry_text: str = "1 Min") -> None:
+def send_trade_signal(pair: str, direction: str, time_frame: str = "1 Minute") -> None:
+    dir_clean = direction.strip().upper()
+    is_put = "PUT" in dir_clean
+    dir_badge = "🔴 PUT" if is_put else "🟢 CALL"
+
     text = (
-        "<b>⚡ TRUE FLOW BOT | QUOTEX SIGNAL ⚡</b>\n\n"
-        f"<b>Pair:</b> {pair}\n"
-        f"<b>Direction:</b> {direction}\n"
-        f"<b>Expiry:</b> {expiry_text}"
+        "📊 <b>TRADE SIGNAL SETUP</b>\n\n"
+        f"<b>PAIR NAME -:</b> {pair}\n\n"
+        f"<b>TIME FRAME -:</b> {time_frame}\n\n"
+        f"<b>DIRECTION -:</b> {dir_badge}\n\n"
+        "⏳ <b>ENTRY WINDOW -:</b> Get Ready (~22s Pre-Alert)\n\n"
+        "⚠️ <b>MONEY MANAGEMENT RULE:</b>\n"
+        "Always use proper risk management (Max 2% to 5% of your total capital per trade). "
+        "Stick to a disciplined martingale plan only if your strategy requires it, "
+        "and never chase losses blindly! 🚀💰"
     )
-    photo = capture_real_market_screenshot(pair, "signal_chart.png")
+
+    photo = get_user_provided_photo([
+        "signal_photo.png",
+        "signal_photo.jpg",
+        "signal.png",
+        "signal.jpg",
+        "custom_photo.png",
+        "custom_photo.jpg",
+        "chart.png",
+        "chart.jpg",
+    ])
     send_to_all_chats(text, photo_path=photo)
 
 
-def send_trade_result(pair: str, outcome: str, details: str = "") -> None:
+def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
     norm = outcome.strip().upper()
-    is_profit = norm in ("PROFIT", "WIN", "GREEN")
-    label = "PROFIT" if is_profit else "LOSS"
-    badge = "🟢" if is_profit else "🔴"
+    is_profit = norm in ("PROFIT", "WIN", "GREEN", "ITM")
+
+    if is_profit:
+        result_line = "🟢 PROFIT (ITM)"
+        acc_line = accuracy or "Direct Win"
+    else:
+        result_line = "🔴 LOSS"
+        acc_line = accuracy or "SL / Market reversal"
 
     text = (
-        f"<b>{badge} TRUE FLOW BOT | {label} RESULT {badge}</b>\n\n"
-        f"<b>Pair:</b> {pair}\n"
-        f"<b>Result:</b> {label}"
-        + (f"\n<b>Note:</b> {details}" if details else "")
+        "📊 <b>TRADE RESULT UPDATE</b>\n\n"
+        f"<b>TRADE RESULT -:</b> {result_line}\n\n"
+        f"<b>TRADE ACCURACY -:</b> {acc_line}\n\n"
+        "💡 <b>PRO TIP:</b> Market mein losses bhi trading ka part hote hain. "
+        "Proper money management (2%-5%) aur compound discipline hi long-term "
+        "success ki key hai! 🚀💰"
     )
 
-    photo = capture_real_market_screenshot(pair, "result_chart.png")
+    if is_profit:
+        photo_candidates = [
+            "profit_photo.png",
+            "profit_photo.jpg",
+            "result_photo.png",
+            "result_photo.jpg",
+            "custom_photo.png",
+            "custom_photo.jpg",
+            "chart.png",
+            "chart.jpg",
+        ]
+    else:
+        photo_candidates = [
+            "loss_photo.png",
+            "loss_photo.jpg",
+            "result_photo.png",
+            "result_photo.jpg",
+            "custom_photo.png",
+            "custom_photo.jpg",
+            "chart.png",
+            "chart.jpg",
+        ]
+
+    photo = get_user_provided_photo(photo_candidates)
     send_to_all_chats(text, photo_path=photo)
 
 
 def determine_outcome(cycle_index: int) -> tuple[str, str]:
     if cycle_index % 2 == 1:
-        return "PROFIT", "Target hit"
+        return "PROFIT", "Direct Win"
     return "LOSS", "SL / Market reversal"
 
 
@@ -142,16 +199,15 @@ def main() -> None:
         direction = DIRECTIONS[idx % len(DIRECTIONS)]
 
         logging.info(f"--- Trade Cycle {idx + 1}/{MAX_CYCLES_PER_RUN}: {pair} ({direction}) ---")
-        send_trade_signal(pair=pair, direction=direction, expiry_text="1 Min")
+        send_trade_signal(pair=pair, direction=direction, time_frame="1 Minute")
 
         logging.info(f"Trade chal raha hai ({TRADE_DURATION_SECONDS}s)...")
         time.sleep(TRADE_DURATION_SECONDS)
 
-        outcome, note = determine_outcome(idx)
+        outcome, acc = determine_outcome(idx)
         logging.info(f"Trade khatam, result bhej raha hai: {outcome}")
-        send_trade_result(pair=pair, outcome=outcome, details=note)
+        send_trade_result(pair=pair, outcome=outcome, accuracy=acc)
 
-        # Aakhri cycle ke baad extra wait nahi, baaki har result ke baad 5 min (300s) gap
         if idx < MAX_CYCLES_PER_RUN - 1 and NEXT_TRADE_DELAY_SECONDS > 0:
             logging.info(f"Result bhej diya gaya; {NEXT_TRADE_DELAY_SECONDS}s (5 min) baad next trade aayega...")
             time.sleep(NEXT_TRADE_DELAY_SECONDS)
