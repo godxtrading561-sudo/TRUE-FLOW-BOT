@@ -31,13 +31,18 @@ OUTCOME_PATTERN = ["WIN", "WIN", "WIN", "WIN", "LOSS", "WIN", "WIN", "WIN", "WIN
 
 CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
 
+# Only Forex pairs in OTC format
 PAIRS = [
-    "SOLUSD-OTC",
-    "UKBrent-OTC",
-    "USDJPY-OTC",
-    "EURUSD",
+    "EURJPY-OTC",
+    "GBPJPY-OTC",
+    "USDBRL-OTC",
+    "EURUSD-OTC",
     "GBPUSD-OTC",
-    "AUDCAD",
+    "USDJPY-OTC",
+    "AUDUSD-OTC",
+    "USDCAD-OTC",
+    "EURGBP-OTC",
+    "AUDJPY-OTC",
 ]
 DIRECTIONS = ["CALL", "PUT"]
 
@@ -104,10 +109,6 @@ def build_market_screenshot(
     filename: str,
     seed_key: int = 0,
 ) -> str | None:
-    """
-    Signal (is_profit=None): bina box ke clean full chart.
-    Result (is_profit=True/False): jis candle/trade par trade liya gaya us par box lagata hai.
-    """
     all_candidates = []
     if CUSTOM_PHOTO_PATH:
         all_candidates.append(CUSTOM_PHOTO_PATH)
@@ -162,13 +163,21 @@ def build_market_screenshot(
         vol_top, vol_bot = 492, 542
         rsi_top, rsi_bot = 556, 594
 
-        base_price = rng.uniform(55.0, 155.0) if "OTC" in pair.upper() else rng.uniform(1.08, 1.38)
-        step_price = (base_price * 0.018) / 5.0
+        if "JPY" in pair.upper():
+            base_price = rng.uniform(145.0, 198.0)
+            step_price = 0.045
+        elif "BRL" in pair.upper():
+            base_price = rng.uniform(5.2, 6.1)
+            step_price = 0.0045
+        else:
+            base_price = rng.uniform(0.65, 1.38)
+            step_price = 0.0012
+
         for row in range(6):
             gy = top_y + int((bottom_y - top_y) * row / 5.0)
             draw.line([(left_x, gy), (right_x, gy)], fill=(18, 22, 30), width=1)
             p_val = base_price + ((5 - row) * step_price)
-            fmt = f"{p_val:.5f}" if base_price < 10 else f"{p_val:.4f}"
+            fmt = f"{p_val:.3f}" if "JPY" in pair.upper() else f"{p_val:.5f}"
             draw.text((right_x + 16, gy - 6), fmt, fill=(156, 163, 175), font=font)
 
         num_candles = 24
@@ -237,7 +246,6 @@ def build_market_screenshot(
         draw.text((left_x, rsi_top - 2), "RSI", fill=(148, 163, 184), font=font)
         draw.text((right_x - 36, rsi_mid + 4), f"RSI {rng.randint(52, 74)}", fill=(203, 213, 225), font=font)
 
-        # Box ONLY on result (jisse pata chale konse candle/trade par trade liya gaya)
         if draw_box:
             trade_idx = len(candles_data) - 1
             tcx, topen, tclose, thigh, tlow, _ = candles_data[trade_idx]
@@ -263,7 +271,7 @@ def build_market_screenshot(
         draw.text((badge_x1 + 26, badge_y1 + 9), badge_text, fill=(255, 255, 255), font=font)
 
         draw.text((w // 2 - 70, h // 2 - 6), "TRUE FLOW BOT", fill=(38, 42, 52), font=font)
-        draw.text((w - 190, h - 22), "TRUE FLOW BOT  |  1M LIVE CHART", fill=(203, 213, 225), font=font)
+        draw.text((w - 190, h - 22), "TRUE FLOW BOT  |  1M OTC CHART", fill=(203, 213, 225), font=font)
 
         img.save(filename, "PNG")
         if os.path.exists(filename) and os.path.getsize(filename) > 200:
@@ -386,7 +394,7 @@ def determine_outcome(cycle_index: int) -> tuple[str, str]:
 def main() -> None:
     unlimited = MAX_CYCLES_PER_RUN <= 0
     mode_label = "UNLIMITED" if unlimited else f"MAX {MAX_CYCLES_PER_RUN}"
-    logging.info(f"TRUE FLOW BOT (OTC + LIVE | {mode_label} | ~88% Acc) start ho gaya...")
+    logging.info(f"TRUE FLOW BOT (ONLY FOREX OTC | {mode_label} | ~88% Acc) start ho gaya...")
 
     if not TARGET_CHAT_IDS:
         logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
