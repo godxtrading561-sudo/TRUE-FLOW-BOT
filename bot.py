@@ -22,7 +22,6 @@ TRADE_DURATION_SECONDS = int(os.environ.get("TRADE_DURATION_SECONDS", "60"))
 NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "300"))  # 5 minutes
 
 # 0 ya usse kam = UNLIMITED trades (jab tak runner/job chale)
-# Agar kabhi fixed number chahiye ho to env mein MAX_CYCLES_PER_RUN=6 jaise set kar sakte ho
 MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "0"))
 
 CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
@@ -97,6 +96,10 @@ def build_market_screenshot(
     candidates: list[str],
     filename: str,
 ) -> str | None:
+    """
+    Sabse pehle user ki di hui photo dhundhta hai; na mile to pure BLACK BG par
+    full market chart style image banata hai.
+    """
     all_candidates = []
     if CUSTOM_PHOTO_PATH:
         all_candidates.append(CUSTOM_PHOTO_PATH)
@@ -116,49 +119,98 @@ def build_market_screenshot(
     try:
         from PIL import Image, ImageDraw
 
-        w, h = 960, 480
+        w, h = 1080, 560
+        # Always pure BLACK background as requested
+        bg = (0, 0, 0)
+
         if is_profit is True:
-            bg = (10, 46, 22)
             accent = (34, 197, 94)
             status = "PROFIT (ITM)"
         elif is_profit is False:
-            bg = (48, 12, 16)
             accent = (239, 68, 68)
             status = "LOSS"
         else:
-            bg = (14, 17, 26)
             accent = (56, 189, 248)
             status = "SIGNAL SETUP"
 
         img = Image.new("RGB", (w, h), bg)
         draw = ImageDraw.Draw(img)
 
-        for gx in range(80, w - 40, 80):
-            draw.line([(gx, 70), (gx, h - 60)], fill=(35, 42, 56), width=1)
-        for gy in range(90, h - 50, 65):
-            draw.line([(60, gy), (w - 50, gy)], fill=(35, 42, 56), width=1)
+        chart_left, chart_top = 75, 75
+        chart_right, chart_bottom = w - 125, h - 65
 
+        # Outer chart frame & price axis border
+        draw.rectangle(
+            [(chart_left, chart_top), (chart_right, chart_bottom)],
+            outline=(55, 65, 81),
+            width=2,
+        )
+        draw.line([(chart_right, chart_top), (w - 25, chart_top)], fill=(55, 65, 81), width=1)
+        draw.line([(chart_right, chart_bottom), (w - 25, chart_bottom)], fill=(55, 65, 81), width=1)
+
+        # Grid lines + right-side price levels
+        grid_cols = 9
+        for c in range(1, grid_cols):
+            gx = chart_left + int((chart_right - chart_left) * c / grid_cols)
+            draw.line([(gx, chart_top), (gx, chart_bottom)], fill=(26, 30, 38), width=1)
+
+        grid_rows = 6
+        for r in range(1, grid_rows):
+            gy = chart_top + int((chart_bottom - chart_top) * r / grid_rows)
+            draw.line([(chart_left, gy), (chart_right, gy)], fill=(26, 30, 38), width=1)
+            price_val = 1.1050 - (r * 0.0012)
+            draw.text((chart_right + 10, gy - 6), f"{price_val:.4f}", fill=(148, 163, 184))
+
+        # Reference / entry dashed-style level line
+        entry_y = (chart_top + chart_bottom) // 2
+        for x in range(chart_left + 8, chart_right - 8, 18):
+            draw.line([(x, entry_y), (x + 9, entry_y)], fill=(148, 163, 184), width=1)
+
+        # Full candle series with high-low wicks + open-close bodies
         candles = [
-            (120, 290, 230, True),
-            (190, 240, 275, False),
-            (260, 270, 200, True),
-            (330, 205, 165, True),
-            (400, 175, 225, False),
-            (470, 220, 150, True),
-            (540, 155, 190, False),
-            (610, 185, 130, True),
-            (680, 135, 170, False),
-            (750, 165, 115, True),
+            (130, 360, 295, 270, 385, True),
+            (190, 300, 335, 285, 355, False),
+            (250, 335, 265, 245, 350, True),
+            (310, 270, 225, 205, 290, True),
+            (370, 230, 280, 215, 300, False),
+            (430, 275, 205, 185, 295, True),
+            (490, 210, 245, 195, 265, False),
+            (550, 240, 175, 155, 255, True),
+            (610, 180, 215, 165, 235, False),
+            (670, 210, 155, 135, 225, True),
+            (730, 160, 190, 145, 210, False),
+            (790, 185, 140, 120, 200, True),
         ]
-        for x, o_y, c_y, bull in candles:
+
+        trend_pts = []
+        for idx_c, (x, o_y, c_y, hi_y, lo_y, bull) in enumerate(candles):
             c_col = (34, 197, 94) if bull else (239, 68, 68)
             top = min(o_y, c_y)
             bot = max(o_y, c_y)
-            draw.line([(x, top - 16), (x, bot + 16)], fill=c_col, width=2)
-            draw.rectangle([(x - 14, top), (x + 14, bot)], fill=c_col)
 
-        draw.rectangle([(0, 0), (w, 56)], fill=accent)
-        draw.text((22, 18), f"TRUE FLOW BOT  |  {pair}  |  {title_tag}  |  {status}", fill=(255, 255, 255))
+            # High-Low wick
+            draw.line([(x, hi_y), (x, lo_y)], fill=c_col, width=2)
+            # Candle body
+            draw.rectangle([(x - 15, top), (x + 15, bot)], fill=c_col, outline=c_col)
+            # Volume bar at bottom of chart
+            vol_h = 14 + ((idx_c * 7) % 28)
+            draw.rectangle(
+                [(x - 10, chart_bottom - vol_h), (x + 10, chart_bottom - 2)],
+                fill=(22, 101, 52) if bull else (127, 29, 29),
+            )
+            trend_pts.append((x, (o_y + c_y) // 2))
+
+        if len(trend_pts) >= 2:
+            draw.line(trend_pts, fill=(250, 204, 21), width=2)
+
+        # Top header bar on pure black canvas
+        draw.rectangle([(0, 0), (w, 54)], fill=(15, 15, 15), outline=accent, width=2)
+        draw.rectangle([(0, 0), (14, 54)], fill=accent)
+        draw.text(
+            (28, 18),
+            f"TRUE FLOW BOT  |  {pair}  |  {title_tag}  |  {status}  |  1M CHART",
+            fill=(255, 255, 255),
+        )
 
         img.save(filename, "PNG")
         if os.path.exists(filename) and os.path.getsize(filename) > 200:
@@ -224,6 +276,8 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         photo_candidates = [
             "profit_photo.png",
             "profit_photo.jpg",
+            "profit.png",
+            "profit.jpg",
             "result_photo.png",
             "result_photo.jpg",
             "custom_photo.png",
@@ -237,6 +291,8 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         photo_candidates = [
             "loss_photo.png",
             "loss_photo.jpg",
+            "loss.png",
+            "loss.jpg",
             "result_photo.png",
             "result_photo.jpg",
             "custom_photo.png",
