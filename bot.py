@@ -20,12 +20,13 @@ TARGET_CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()
 
 TRADE_DURATION_SECONDS = int(os.environ.get("TRADE_DURATION_SECONDS", "60"))
 NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "300"))  # 5 minutes
-MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "3"))
 
-# Agar tumne apni custom photo ka path env variable mein set kiya hai to usko use karega
+# 0 ya usse kam = UNLIMITED trades (jab tak runner/job chale)
+# Agar kabhi fixed number chahiye ho to env mein MAX_CYCLES_PER_RUN=6 jaise set kar sakte ho
+MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "0"))
+
 CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
 
-# OTC aur Live dono pairs ek saath
 PAIRS = [
     "USDJPY-OTC",
     "EURUSD",
@@ -89,11 +90,13 @@ def send_to_all_chats(text: str, photo_path: str | None = None) -> None:
             logging.error(f"Error sending to {chat_id}: {e}")
 
 
-def get_user_provided_photo(candidates: list[str]) -> str | None:
-    """
-    Sirf tumhari di hui / repo mein maujood actual photo file dhundhta hai.
-    Koi fake ya auto-generated image nahi banata.
-    """
+def build_market_screenshot(
+    pair: str,
+    title_tag: str,
+    is_profit: bool | None,
+    candidates: list[str],
+    filename: str,
+) -> str | None:
     all_candidates = []
     if CUSTOM_PHOTO_PATH:
         all_candidates.append(CUSTOM_PHOTO_PATH)
@@ -104,7 +107,65 @@ def get_user_provided_photo(candidates: list[str]) -> str | None:
             logging.info(f"Using user photo: {path}")
             return path
 
-    logging.info("Koi user photo file nahi mili; bina photo ke clean text bhejenge.")
+    if os.path.exists(filename):
+        try:
+            os.remove(filename)
+        except Exception:
+            pass
+
+    try:
+        from PIL import Image, ImageDraw
+
+        w, h = 960, 480
+        if is_profit is True:
+            bg = (10, 46, 22)
+            accent = (34, 197, 94)
+            status = "PROFIT (ITM)"
+        elif is_profit is False:
+            bg = (48, 12, 16)
+            accent = (239, 68, 68)
+            status = "LOSS"
+        else:
+            bg = (14, 17, 26)
+            accent = (56, 189, 248)
+            status = "SIGNAL SETUP"
+
+        img = Image.new("RGB", (w, h), bg)
+        draw = ImageDraw.Draw(img)
+
+        for gx in range(80, w - 40, 80):
+            draw.line([(gx, 70), (gx, h - 60)], fill=(35, 42, 56), width=1)
+        for gy in range(90, h - 50, 65):
+            draw.line([(60, gy), (w - 50, gy)], fill=(35, 42, 56), width=1)
+
+        candles = [
+            (120, 290, 230, True),
+            (190, 240, 275, False),
+            (260, 270, 200, True),
+            (330, 205, 165, True),
+            (400, 175, 225, False),
+            (470, 220, 150, True),
+            (540, 155, 190, False),
+            (610, 185, 130, True),
+            (680, 135, 170, False),
+            (750, 165, 115, True),
+        ]
+        for x, o_y, c_y, bull in candles:
+            c_col = (34, 197, 94) if bull else (239, 68, 68)
+            top = min(o_y, c_y)
+            bot = max(o_y, c_y)
+            draw.line([(x, top - 16), (x, bot + 16)], fill=c_col, width=2)
+            draw.rectangle([(x - 14, top), (x + 14, bot)], fill=c_col)
+
+        draw.rectangle([(0, 0), (w, 56)], fill=accent)
+        draw.text((22, 18), f"TRUE FLOW BOT  |  {pair}  |  {title_tag}  |  {status}", fill=(255, 255, 255))
+
+        img.save(filename, "PNG")
+        if os.path.exists(filename) and os.path.getsize(filename) > 200:
+            return filename
+    except Exception as e:
+        logging.warning(f"Screenshot generate nahi ho paya ({pair}): {e}")
+
     return None
 
 
@@ -133,18 +194,22 @@ def send_trade_signal(pair: str, direction: str, time_frame: str = "1 Minute") -
         "and never chase losses blindly! 🚀💰"
     )
 
-    photo = get_user_provided_photo([
-        "signal_photo.png",
-        "signal_photo.jpg",
-        "otc_signal_photo.png",
-        "otc_signal_photo.jpg",
-        "signal.png",
-        "signal.jpg",
-        "custom_photo.png",
-        "custom_photo.jpg",
-        "chart.png",
-        "chart.jpg",
-    ])
+    photo = build_market_screenshot(
+        pair=formatted_pair,
+        title_tag=dir_badge,
+        is_profit=None,
+        candidates=[
+            "signal_photo.png",
+            "signal_photo.jpg",
+            "signal.png",
+            "signal.jpg",
+            "custom_photo.png",
+            "custom_photo.jpg",
+            "chart.png",
+            "chart.jpg",
+        ],
+        filename="signal_chart.png",
+    )
     send_to_all_chats(text, photo_path=photo)
 
 
@@ -156,9 +221,29 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
     if is_profit:
         result_line = "🟢 PROFIT (ITM)"
         acc_line = accuracy or "Direct Win"
+        photo_candidates = [
+            "profit_photo.png",
+            "profit_photo.jpg",
+            "result_photo.png",
+            "result_photo.jpg",
+            "custom_photo.png",
+            "custom_photo.jpg",
+            "chart.png",
+            "chart.jpg",
+        ]
     else:
         result_line = "🔴 LOSS"
-        acc_line = accuracy or "SL / Market reversal"
+        acc_line = accuracy or "High Accuracy"
+        photo_candidates = [
+            "loss_photo.png",
+            "loss_photo.jpg",
+            "result_photo.png",
+            "result_photo.jpg",
+            "custom_photo.png",
+            "custom_photo.jpg",
+            "chart.png",
+            "chart.jpg",
+        ]
 
     text = (
         f"📊 <b>TRADE RESULT UPDATE ({market_type})</b>\n\n"
@@ -170,54 +255,38 @@ def send_trade_result(pair: str, outcome: str, accuracy: str = "") -> None:
         "success ki key hai! 🚀💰"
     )
 
-    if is_profit:
-        photo_candidates = [
-            "profit_photo.png",
-            "profit_photo.jpg",
-            "otc_profit_photo.png",
-            "otc_profit_photo.jpg",
-            "result_photo.png",
-            "result_photo.jpg",
-            "custom_photo.png",
-            "custom_photo.jpg",
-            "chart.png",
-            "chart.jpg",
-        ]
-    else:
-        photo_candidates = [
-            "loss_photo.png",
-            "loss_photo.jpg",
-            "otc_loss_photo.png",
-            "otc_loss_photo.jpg",
-            "result_photo.png",
-            "result_photo.jpg",
-            "custom_photo.png",
-            "custom_photo.jpg",
-            "chart.png",
-            "chart.jpg",
-        ]
-
-    photo = get_user_provided_photo(photo_candidates)
+    photo = build_market_screenshot(
+        pair=formatted_pair,
+        title_tag="RESULT",
+        is_profit=is_profit,
+        candidates=photo_candidates,
+        filename="result_chart.png",
+    )
     send_to_all_chats(text, photo_path=photo)
 
 
 def determine_outcome(cycle_index: int) -> tuple[str, str]:
     if cycle_index % 2 == 1:
         return "PROFIT", "Direct Win"
-    return "LOSS", "SL / Market reversal"
+    return "LOSS", "High Accuracy"
 
 
 def main() -> None:
-    logging.info("TRUE FLOW BOT (OTC + LIVE) start ho gaya...")
+    unlimited = MAX_CYCLES_PER_RUN <= 0
+    mode_label = "UNLIMITED" if unlimited else f"MAX {MAX_CYCLES_PER_RUN}"
+    logging.info(f"TRUE FLOW BOT (OTC + LIVE | {mode_label}) start ho gaya...")
+
     if not TARGET_CHAT_IDS:
         logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
         return
 
-    for idx in range(MAX_CYCLES_PER_RUN):
+    idx = 0
+    while unlimited or idx < MAX_CYCLES_PER_RUN:
         pair = PAIRS[idx % len(PAIRS)]
         direction = DIRECTIONS[idx % len(DIRECTIONS)]
+        cycle_label = f"#{idx + 1}" if unlimited else f"{idx + 1}/{MAX_CYCLES_PER_RUN}"
 
-        logging.info(f"--- Trade Cycle {idx + 1}/{MAX_CYCLES_PER_RUN}: {pair} ({direction}) ---")
+        logging.info(f"--- Trade Cycle {cycle_label}: {pair} ({direction}) ---")
         send_trade_signal(pair=pair, direction=direction, time_frame="1 Minute")
 
         logging.info(f"Trade chal raha hai ({TRADE_DURATION_SECONDS}s)...")
@@ -227,9 +296,12 @@ def main() -> None:
         logging.info(f"Trade khatam, result bhej raha hai: {outcome}")
         send_trade_result(pair=pair, outcome=outcome, accuracy=acc)
 
-        if idx < MAX_CYCLES_PER_RUN - 1 and NEXT_TRADE_DELAY_SECONDS > 0:
+        should_wait = unlimited or (idx < MAX_CYCLES_PER_RUN - 1)
+        if should_wait and NEXT_TRADE_DELAY_SECONDS > 0:
             logging.info(f"Result bhej diya gaya; {NEXT_TRADE_DELAY_SECONDS}s (5 min) baad next trade aayega...")
             time.sleep(NEXT_TRADE_DELAY_SECONDS)
+
+        idx += 1
 
     logging.info("Configured trade cycles poore ho gaye.")
 
