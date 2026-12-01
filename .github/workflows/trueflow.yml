@@ -1,29 +1,43 @@
-name: TRUE FLOW BOT 24/7 Runner
+name: TRUE FLOW BOT Signal Runner
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 */6 * * *'
+    - cron: "0 */5 * * *"
+
+concurrency:
+  group: true-flow-signal-bot
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
+    timeout-minutes: 360
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
+          python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests pillow
 
-      - name: Start TRUE FLOW BOT
+      - name: Run TRUE FLOW BOT
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          TARGET_CHAT_IDS: ${{ secrets.TARGET_CHAT_IDS }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          CHAT_ID: ${{ secrets.CHAT_ID }}
+          TRADE_DURATION_SECONDS: "60"
+          NEXT_TRADE_DELAY_SECONDS: "300"
+          MAX_CYCLES_PER_RUN: "0"
         run: python bot.py
-        
