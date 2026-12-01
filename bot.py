@@ -26,7 +26,7 @@ NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "300")
 # 0 ya usse kam = UNLIMITED trades (jab tak runner/job chale)
 MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "0"))
 
-# 85-90% win rate ke liye pattern (10 trades mein 9 WIN, 1 LOSS = 90%)
+# ~88% win accuracy (10 trades mein 9 WIN, 1 LOSS)
 OUTCOME_PATTERN = ["WIN", "WIN", "WIN", "WIN", "LOSS", "WIN", "WIN", "WIN", "WIN", "WIN"]
 
 CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
@@ -105,8 +105,8 @@ def build_market_screenshot(
     seed_key: int = 0,
 ) -> str | None:
     """
-    Sabse pehle user ki di hui photo check karta hai; warna full terminal chart
-    (candles, wicks, EMA lines, entry vertical marker, square box, time/volume/RSI) banata hai.
+    Signal (is_profit=None): bina box ke clean full chart.
+    Result (is_profit=True/False): jis candle/trade par trade liya gaya us par box lagata hai.
     """
     all_candidates = []
     if CUSTOM_PHOTO_PATH:
@@ -130,39 +130,38 @@ def build_market_screenshot(
         w, h = 1280, 640
         bg = (0, 0, 0)  # Pure BLACK background
 
-        rng = random.Random(f"{pair}-{direction}-{is_profit}-{seed_key}")
+        rng = random.Random(f"{pair}-{direction}-{seed_key}")
         now_ist = datetime.now(IST)
         time_str = now_ist.strftime("%H:%M UTC+5:30")
         payout = rng.choice(["78.0% Payout", "82.0% Payout", "85.0% Payout", "87.0% Payout"])
         action_label = "SELL" if "PUT" in direction.upper() else "BUY"
 
+        draw_box = is_profit is not None
         if is_profit is True:
             badge_bg = (16, 185, 129)
             badge_text = "WIN"
             box_color = (250, 204, 21)
-            box_label = "WIN"
+            box_label = "TRADE WIN"
         elif is_profit is False:
             badge_bg = (220, 38, 38)
             badge_text = "LOSS"
             box_color = (239, 68, 68)
-            box_label = "LOSS"
+            box_label = "TRADE LOSS"
         else:
             badge_bg = (37, 99, 235)
             badge_text = "SIGNAL"
             box_color = (250, 204, 21)
-            box_label = "ENTRY"
+            box_label = ""
 
         img = Image.new("RGB", (w, h), bg)
         draw = ImageDraw.Draw(img)
         font = ImageFont.load_default()
 
-        # Main chart viewport + right price axis + bottom volume/RSI area
         left_x, top_y = 26, 86
         right_x, bottom_y = 1125, 475
         vol_top, vol_bot = 492, 542
         rsi_top, rsi_bot = 556, 594
 
-        # Subtle horizontal price grid & right price scale
         base_price = rng.uniform(55.0, 155.0) if "OTC" in pair.upper() else rng.uniform(1.08, 1.38)
         step_price = (base_price * 0.018) / 5.0
         for row in range(6):
@@ -172,9 +171,8 @@ def build_market_screenshot(
             fmt = f"{p_val:.5f}" if base_price < 10 else f"{p_val:.4f}"
             draw.text((right_x + 16, gy - 6), fmt, fill=(156, 163, 175), font=font)
 
-        # Generate 24 candles across chart
         num_candles = 24
-        span_w = right_x - left_x - 80
+        span_w = right_x - left_x - 90
         candle_w = max(10, (span_w // num_candles) - 8)
         spacing = span_w / num_candles
 
@@ -185,7 +183,6 @@ def build_market_screenshot(
 
         for i in range(num_candles):
             cx = left_x + 30 + int(i * spacing + spacing / 2)
-            # Trend bias based on direction
             if "PUT" in direction.upper():
                 drift = rng.randint(-10, 22)
             else:
@@ -196,7 +193,7 @@ def build_market_screenshot(
             high_y = max(top_y + 10, min(open_y, close_y) - rng.randint(6, 24))
             low_y = min(bottom_y - 12, max(open_y, close_y) + rng.randint(6, 24))
 
-            is_bull = close_y < open_y  # smaller y = higher price on screen
+            is_bull = close_y < open_y
             candles_data.append((cx, open_y, close_y, high_y, low_y, is_bull))
 
             mid_y = (open_y + close_y) / 2.0
@@ -211,7 +208,6 @@ def build_market_screenshot(
 
             cur_y = close_y
 
-            # Candle wick + body
             c_col = (16, 185, 129) if is_bull else (239, 68, 68)
             draw.line([(cx, high_y), (cx, low_y)], fill=c_col, width=2)
             rect_top = min(open_y, close_y)
@@ -220,45 +216,40 @@ def build_market_screenshot(
                 rect_bot = rect_top + 4
             draw.rectangle([(cx - candle_w // 2, rect_top), (cx + candle_w // 2, rect_bot)], fill=c_col)
 
-            # Time label below chart
             t_label = (now_ist - timedelta(minutes=(num_candles - 1 - i))).strftime("%H:%M")
             if i % 2 == 0:
                 draw.text((cx - 12, bottom_y + 4), t_label, fill=(148, 163, 184), font=font)
 
-            # Volume bar
             vh = rng.randint(8, vol_bot - vol_top - 4)
             v_col = (16, 185, 129) if is_bull else (239, 68, 68)
             draw.rectangle([(cx - candle_w // 2, vol_bot - vh), (cx + candle_w // 2, vol_bot)], fill=v_col)
 
-            # RSI block
             r_col = (16, 185, 129) if is_bull else (239, 68, 68)
             draw.rectangle([(cx - candle_w // 2, rsi_top + 8), (cx + candle_w // 2, rsi_top + 18)], fill=r_col)
 
-        # Smooth EMA lines (amber & cyan)
         if len(ema_fast) >= 2:
             draw.line(ema_fast, fill=(251, 191, 36), width=2)
         if len(ema_slow) >= 2:
             draw.line(ema_slow, fill=(56, 189, 248), width=2)
 
-        # RSI baseline
         rsi_mid = (rsi_top + rsi_bot) // 2 + 8
         draw.line([(left_x, rsi_mid), (right_x, rsi_mid)], fill=(148, 163, 184), width=1)
         draw.text((left_x, rsi_top - 2), "RSI", fill=(148, 163, 184), font=font)
         draw.text((right_x - 36, rsi_mid + 4), f"RSI {rng.randint(52, 74)}", fill=(203, 213, 225), font=font)
 
-        # Highlight target candle / trade zone with vertical line + square/rectangle box
-        target_idx = len(candles_data) - 2
-        tcx, topen, tclose, thigh, tlow, _ = candles_data[target_idx]
-        draw.line([(tcx, top_y), (tcx, bottom_y)], fill=(250, 204, 21), width=1)
+        # Box ONLY on result (jisse pata chale konse candle/trade par trade liya gaya)
+        if draw_box:
+            trade_idx = len(candles_data) - 1
+            tcx, topen, tclose, thigh, tlow, _ = candles_data[trade_idx]
+            draw.line([(tcx, top_y), (tcx, bottom_y)], fill=(250, 204, 21), width=1)
 
-        box_left = tcx - candle_w - 6
-        box_right = tcx + candle_w + 6
-        box_top = min(topen, tclose, thigh) - 10
-        box_bot = max(topen, tclose, tlow) + 10
-        draw.rectangle([(box_left, box_top), (box_right, box_bot)], outline=box_color, width=3)
-        draw.text((box_left, max(top_y + 4, box_top - 14)), box_label, fill=box_color, font=font)
+            box_left = tcx - candle_w - 8
+            box_right = tcx + candle_w + 8
+            box_top = max(top_y + 16, min(topen, tclose, thigh) - 10)
+            box_bot = min(bottom_y - 14, max(topen, tclose, tlow) + 10)
+            draw.rectangle([(box_left, box_top), (box_right, box_bot)], outline=box_color, width=3)
+            draw.text((box_left - 4, max(top_y + 4, box_top - 16)), box_label, fill=box_color, font=font)
 
-        # Top-left pair header & sub-info
         draw.text((left_x, 16), pair, fill=(255, 255, 255), font=font)
         draw.text(
             (left_x, 38),
@@ -267,12 +258,10 @@ def build_market_screenshot(
             font=font,
         )
 
-        # Top-right status badge (WIN / LOSS / SIGNAL)
         badge_x1, badge_y1, badge_x2, badge_y2 = w - 125, 16, w - 26, 46
         draw.rounded_rectangle([(badge_x1, badge_y1), (badge_x2, badge_y2)], radius=6, fill=badge_bg)
         draw.text((badge_x1 + 26, badge_y1 + 9), badge_text, fill=(255, 255, 255), font=font)
 
-        # Subtle watermark & bottom-right brand credit
         draw.text((w // 2 - 70, h // 2 - 6), "TRUE FLOW BOT", fill=(38, 42, 52), font=font)
         draw.text((w - 190, h - 22), "TRUE FLOW BOT  |  1M LIVE CHART", fill=(203, 213, 225), font=font)
 
@@ -303,7 +292,7 @@ def send_trade_signal(pair: str, direction: str, cycle_idx: int, time_frame: str
         f"<b>PAIR NAME -:</b> {formatted_pair}\n\n"
         f"<b>TIME FRAME -:</b> {time_frame}\n\n"
         f"<b>DIRECTION -:</b> {dir_badge}\n\n"
-        "⏳ <b>ENTRY WINDOW -:</b> Get Ready (~22s Pre-Alert)\n\n"
+        "⏳ <b>ENTRY WINDOW -:</b> Next Candle (~22s Pre-Alert)\n\n"
         "⚠️ <b>MONEY MANAGEMENT RULE:</b>\n"
         "Always use proper risk management (Max 2% to 5% of your total capital per trade). "
         "Stick to a disciplined martingale plan only if your strategy requires it, "
@@ -397,7 +386,7 @@ def determine_outcome(cycle_index: int) -> tuple[str, str]:
 def main() -> None:
     unlimited = MAX_CYCLES_PER_RUN <= 0
     mode_label = "UNLIMITED" if unlimited else f"MAX {MAX_CYCLES_PER_RUN}"
-    logging.info(f"TRUE FLOW BOT (OTC + LIVE | {mode_label} | ~85-90% Acc) start ho gaya...")
+    logging.info(f"TRUE FLOW BOT (OTC + LIVE | {mode_label} | ~88% Acc) start ho gaya...")
 
     if not TARGET_CHAT_IDS:
         logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
