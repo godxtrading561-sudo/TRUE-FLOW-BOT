@@ -47,6 +47,7 @@ PAIRS = [
 DIRECTIONS = ["CALL", "PUT"]
 
 IST = timezone(timedelta(hours=5, minutes=30))
+TRADE_IN_PROGRESS = False
 
 
 def tg_post(method: str, payload: dict, files: dict | None = None) -> bool:
@@ -107,10 +108,6 @@ def generate_candles(
     seed_key: int,
     force_last_bull: bool | None = None,
 ) -> list[tuple[int, int, int, int, int, bool]]:
-    """
-    24 candles generate karta hai. Agar force_last_bull True/False diya ho, to
-    aakhiri candle ka color (True = Green/CALL, False = Red/PUT) usi ke hisaab se set karta hai.
-    """
     rng = random.Random(f"candles-{pair}-{direction}-{seed_key}")
     is_put = "PUT" in direction.upper()
 
@@ -130,22 +127,19 @@ def generate_candles(
         if is_last and force_last_bull is not None:
             want_bull = force_last_bull
         else:
-            # ~88% candles follow signal direction
             follow_dir = rng.random() < 0.88
             if is_put:
-                want_bull = not follow_dir  # PUT -> RED (not bull)
+                want_bull = not follow_dir
             else:
-                want_bull = follow_dir      # CALL -> GREEN (bull)
+                want_bull = follow_dir
 
         mag = rng.randint(8, 22)
         open_y = max(top_y + 28, min(bottom_y - 38, cur_y))
 
         if want_bull:
-            # Green candle: close_y < open_y (higher price on screen)
             close_y = max(top_y + 18, open_y - mag)
             is_bull = True
         else:
-            # Red candle: close_y > open_y (lower price on screen)
             close_y = min(bottom_y - 22, open_y + mag)
             is_bull = False
 
@@ -159,11 +153,6 @@ def generate_candles(
 
 
 def evaluate_trade_from_last_candle(direction: str, last_candle_is_bull: bool) -> tuple[str, str]:
-    """
-    PUT (down) -> RED candle (not bull) = PROFIT
-    CALL (up)  -> GREEN candle (bull)   = PROFIT
-    Ulta candle = LOSS
-    """
     is_put = "PUT" in direction.upper()
     won = (not last_candle_is_bull) if is_put else last_candle_is_bull
 
@@ -298,7 +287,6 @@ def build_market_screenshot(
         draw.text((left_x, rsi_top - 2), "RSI", fill=(148, 163, 184), font=font)
         draw.text((right_x - 36, rsi_mid + 4), f"RSI {rng.randint(52, 74)}", fill=(203, 213, 225), font=font)
 
-        # Box ONLY on result (kis candle/trade par result aaya wo highlight)
         if draw_box and candles_data:
             trade_idx = len(candles_data) - 1
             tcx, topen, tclose, thigh, tlow, _ = candles_data[trade_idx]
@@ -452,10 +440,68 @@ def send_trade_result(
     send_to_all_chats(text, photo_path=photo)
 
 
+def run_single_trade_cycle(cycle_idx: int) -> None:
+    global TRADE_IN_PROGRESS
+    if TRADE_IN_PROGRESS:
+        logging.warning("Ek trade pehle se active hai; overlap skip kar raha hai.")
+        return
+
+    TRADE_IN_PROGRESS = True
+    try:
+        pair = PAIRS[cycle_idx % len(PAIRS)]
+        direction = DIRECTIONS[cycle_idx % len(DIRECTIONS)]
+
+        planned_win = OUTCOME_PATTERN[cycle_idx % len(OUTCOME_PATTERN)] == "WIN"
+        is_put = "PUT" in direction.upper()
+        desired_last_bull = (not is_put) if planned_win else is_put
+
+        signal_candles = generate_candles(
+            pair=pair,
+            direction=direction,
+            seed_key=cycle_idx,
+            force_last_bull=None,
+        )
+        result_candles = generate_candles(
+            pair=pair,
+            direction=direction,
+            seed_key=cycle_idx,
+            force_last_bull=desired_last_bull,
+        )
+        last_candle_is_bull = result_candles[-1][5]
+        outcome, acc = evaluate_trade_from_last_candle(direction, last_candle_is_bull)
+
+        logging.info(
+            f"[LOCKED 1->1] Cycle #{cycle_idx + 1}: {pair} ({direction}) | "
+            f"LastCandle={'GREEN' if last_candle_is_bull else 'RED'} -> {outcome}"
+        )
+        send_trade_signal(
+            pair=pair,
+            direction=direction,
+            candles_data=signal_candles,
+            cycle_idx=cycle_idx,
+            time_frame="1 Minute",
+        )
+
+        logging.info(f"[{pair}] Trade chal raha hai ({TRADE_DURATION_SECONDS}s)...")
+        time.sleep(TRADE_DURATION_SECONDS)
+
+        logging.info(f"[{pair}] Trade khatam, result bhej raha hai: {outcome}")
+        send_trade_result(
+            pair=pair,
+            direction=direction,
+            outcome=outcome,
+            candles_data=result_candles,
+            cycle_idx=cycle_idx,
+            accuracy=acc,
+        )
+    finally:
+        TRADE_IN_PROGRESS = False
+
+
 def main() -> None:
     unlimited = MAX_CYCLES_PER_RUN <= 0
     mode_label = "UNLIMITED" if unlimited else f"MAX {MAX_CYCLES_PER_RUN}"
-    logging.info(f"TRUE FLOW BOT (ONLY FOREX OTC | {mode_label} | Direction-Matched) start ho gaya...")
+    logging.info(f"TRUE FLOW BOT (ONLY FOREX OTC | {mode_label} | Strict 1->1) start ho gaya...")
 
     if not TARGET_CHAT_IDS:
         logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
@@ -463,55 +509,7 @@ def main() -> None:
 
     idx = 0
     while unlimited or idx < MAX_CYCLES_PER_RUN:
-        pair = PAIRS[idx % len(PAIRS)]
-        direction = DIRECTIONS[idx % len(DIRECTIONS)]
-        cycle_label = f"#{idx + 1}" if unlimited else f"{idx + 1}/{MAX_CYCLES_PER_RUN}"
-
-        planned_win = OUTCOME_PATTERN[idx % len(OUTCOME_PATTERN)] == "WIN"
-        is_put = "PUT" in direction.upper()
-        # Agar planned_win True hai: PUT ke liye RED (False), CALL ke liye GREEN (True)
-        # Agar planned_win False hai: ulta color taaki genuinely LOSS aaye
-        desired_last_bull = (not is_put) if planned_win else is_put
-
-        signal_candles = generate_candles(
-            pair=pair,
-            direction=direction,
-            seed_key=idx,
-            force_last_bull=None,
-        )
-        result_candles = generate_candles(
-            pair=pair,
-            direction=direction,
-            seed_key=idx,
-            force_last_bull=desired_last_bull,
-        )
-        last_candle_is_bull = result_candles[-1][5]
-        outcome, acc = evaluate_trade_from_last_candle(direction, last_candle_is_bull)
-
-        logging.info(
-            f"--- Trade Cycle {cycle_label}: {pair} ({direction}) | "
-            f"LastCandle={'GREEN' if last_candle_is_bull else 'RED'} -> {outcome} ---"
-        )
-        send_trade_signal(
-            pair=pair,
-            direction=direction,
-            candles_data=signal_candles,
-            cycle_idx=idx,
-            time_frame="1 Minute",
-        )
-
-        logging.info(f"Trade chal raha hai ({TRADE_DURATION_SECONDS}s)...")
-        time.sleep(TRADE_DURATION_SECONDS)
-
-        logging.info(f"Trade khatam, result bhej raha hai: {outcome}")
-        send_trade_result(
-            pair=pair,
-            direction=direction,
-            outcome=outcome,
-            candles_data=result_candles,
-            cycle_idx=idx,
-            accuracy=acc,
-        )
+        run_single_trade_cycle(idx)
 
         should_wait = unlimited or (idx < MAX_CYCLES_PER_RUN - 1)
         if should_wait and NEXT_TRADE_DELAY_SECONDS > 0:
