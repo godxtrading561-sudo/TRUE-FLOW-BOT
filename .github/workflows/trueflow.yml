@@ -5,6 +5,10 @@ on:
   schedule:
     - cron: "*/10 * * * *"
 
+concurrency:
+  group: true-flow-signal-bot-singleton
+  cancel-in-progress: false
+
 jobs:
   run-signal-bot:
     runs-on: ubuntu-latest
