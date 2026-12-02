@@ -1,7 +1,3 @@
-python-telegram-bot==21.6
-requests
-yfinance
-pandas
+python-telegram-bot
 matplotlib
-mplfinance
-six
+requests
