@@ -13,14 +13,14 @@ from telegram.ext import (
 )
 
 
-# ================= CONFIG (APNI DETAILS SAFE JAGAH SET KAREIN) =================
+# ================= CONFIG (SAFE ENV PARSING) =================
 def get_admin_id() -> int:
     raw = (os.getenv("ADMIN_ID") or "0").strip()
     return int(raw) if raw.isdigit() else 0
 
 
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
-ADMIN_ID = get_admin_id()  # GitHub Secrets mein apni numeric ID set karein
+ADMIN_ID = get_admin_id()  # GitHub Secrets mein apni numeric Telegram ID set karein
 BUYERS_FILE = "approved_buyers.json"
 
 PAIRS = [
@@ -79,6 +79,10 @@ def ensure_buyer_record(buyer_id: int) -> Dict[str, Any]:
 
 # ================= CHART & CANDLE FIX (NEXT CANDLE + BOX) =================
 def generate_initial_candles(count: int = 24) -> List[Dict[str, Any]]:
+    """
+    Signal bhejte waqt ki candles (bina box ke).
+    Live feed ho to yahan apni real candle list attach karein.
+    """
     candles: List[Dict[str, Any]] = []
     price = 1.08500
     for i in range(count):
@@ -107,7 +111,7 @@ def append_next_traded_candle(
 ) -> List[Dict[str, Any]]:
     """
     Nayi (next) traded candle ko purani candles ke aage APPEND karta hai,
-    taaki result chart mein nayi candle dikhe aur box usi nayi candle par bane.
+    taaki result chart mein nayi candle dikhe aur box sirf candles[-1] par bane.
     """
     updated = [dict(c) for c in prev_candles]
     last = updated[-1]
@@ -141,7 +145,7 @@ async def render_chart_image(
     filename: str = "chart_preview.png",
 ) -> str:
     """
-    Yahan apni matplotlib / mplfinance / pandas chart image logic connect karein:
+    Yahan apni matplotlib / mplfinance / pandas chart image logic lagayein:
     - box_last_candle=False -> Signal setup screenshot (bina box ke)
     - box_last_candle=True  -> Result screenshot (naya candle append hone ke baad,
                               box sirf candles[-1] par draw karega)
@@ -167,6 +171,7 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
             await asyncio.sleep(5)
             continue
 
+        # Step 1: Current 1m candle close hone se ~22s pehle pre-alert
         sec_left = seconds_until_next_minute_close()
         if sec_left > 22:
             await asyncio.sleep(sec_left - 22)
@@ -199,16 +204,27 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
         try:
             if os.path.exists(setup_img):
                 with open(setup_img, "rb") as photo:
-                    await bot.send_photo(chat_id=channel_id, photo=photo, caption=setup_text, parse_mode="Markdown")
+                    await bot.send_photo(
+                        chat_id=channel_id,
+                        photo=photo,
+                        caption=setup_text,
+                        parse_mode="Markdown",
+                    )
             else:
-                await bot.send_message(chat_id=channel_id, text=setup_text, parse_mode="Markdown")
+                await bot.send_message(
+                    chat_id=channel_id,
+                    text=setup_text,
+                    parse_mode="Markdown",
+                )
         except Exception:
             await asyncio.sleep(10)
             continue
 
+        # Step 2: Current candle close + Next (traded) 1-minute candle expire hone ka wait
         remaining_current = seconds_until_next_minute_close()
         await asyncio.sleep(remaining_current + 60)
 
+        # Step 3: Next traded candle append karo aur usi nayi candle par box banao
         is_win = random.random() < 0.85
         candles_after = append_next_traded_candle(candles_before, direction, is_win)
         result_img = await render_chart_image(
@@ -225,12 +241,22 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
         try:
             if os.path.exists(result_img):
                 with open(result_img, "rb") as photo:
-                    await bot.send_photo(chat_id=channel_id, photo=photo, caption=result_text, parse_mode="Markdown")
+                    await bot.send_photo(
+                        chat_id=channel_id,
+                        photo=photo,
+                        caption=result_text,
+                        parse_mode="Markdown",
+                    )
             else:
-                await bot.send_message(chat_id=channel_id, text=result_text, parse_mode="Markdown")
+                await bot.send_message(
+                    chat_id=channel_id,
+                    text=result_text,
+                    parse_mode="Markdown",
+                )
         except Exception:
             pass
 
+        # Step 4: Trade counter update (1 -> 1 complete)
         buyers = load_buyers()
         rec = buyers.get(str(buyer_id))
         if rec:
@@ -280,7 +306,10 @@ async def unlock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     buyers[str(buyer_id)]["signals_active"] = True
     save_buyers(buyers)
     start_buyer_loop(context.application, buyer_id)
-    await update.message.reply_text(f"✅ Buyer `{buyer_id}` unlocked aur signals start kar diye gaye.", parse_mode="Markdown")
+    await update.message.reply_text(
+        f"✅ Buyer `{buyer_id}` unlocked aur signals start kar diye gaye.",
+        parse_mode="Markdown",
+    )
 
 
 async def lock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -304,7 +333,10 @@ async def lock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         save_buyers(buyers)
 
     stop_buyer_loop(buyer_id)
-    await update.message.reply_text(f"🔒 Buyer `{buyer_id}` ka access aur signals lock kar diye gaye hain.", parse_mode="Markdown")
+    await update.message.reply_text(
+        f"🔒 Buyer `{buyer_id}` ka access aur signals lock kar diye gaye hain.",
+        parse_mode="Markdown",
+    )
 
 
 async def setchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -318,7 +350,10 @@ async def setchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     buyers = load_buyers()
     buyers[str(buyer_id)]["channel_id"] = channel_id
     save_buyers(buyers)
-    await update.message.reply_text(f"✅ Buyer `{buyer_id}` ke liye channel `{channel_id}` set ho gaya.", parse_mode="Markdown")
+    await update.message.reply_text(
+        f"✅ Buyer `{buyer_id}` ke liye channel `{channel_id}` set ho gaya.",
+        parse_mode="Markdown",
+    )
 
 
 async def on_startup(app) -> None:
@@ -330,7 +365,9 @@ async def on_startup(app) -> None:
 
 def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN set nahi hai. GitHub Secrets ya environment variable mein BOT_TOKEN daalein.")
+        raise RuntimeError(
+            "BOT_TOKEN set nahi hai. GitHub Secrets ya environment variable mein BOT_TOKEN daalein."
+        )
 
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(on_startup).build()
 
