@@ -2,8 +2,8 @@ import logging
 import os
 import random
 import time
-from datetime import datetime, timezone
-from typing import Dict, List, Optional, Union
+from datetime import datetime, timezone, timedelta
+from typing import Dict, List, Union
 
 import matplotlib
 matplotlib.use("Agg")
@@ -22,18 +22,21 @@ CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "").strip()
 CHANNEL_ID: Union[int, str] = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else CHANNEL_ID_RAW
 
 PAIRS = [
-    "USD/BRL OTC",
-    "EUR/USD OTC",
-    "GBP/USD OTC",
-    "USD/JPY OTC",
-    "AUD/CAD OTC",
+    "AUD/CAD (OTC)",
+    "USD/INR (OTC)",
+    "USD/BRL (OTC)",
+    "EUR/USD (OTC)",
+    "GBP/USD (OTC)",
+    "USD/JPY (OTC)",
 ]
 
 PRE_ALERT_SECONDS = 22
 CANDLE_SECONDS = 60
 RISK_MIN = 2
 RISK_MAX = 5
-ACCURACY_DEFAULT = "88%"
+TARGET_WIN_RATE = 0.875  # Keeps accuracy in the 85% - 90% range
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
 
 SETUP_CHART_PATH = "signal_setup.png"
 RESULT_CHART_PATH = "trade_result.png"
@@ -44,7 +47,7 @@ def tg_send_message(text: str) -> bool:
     try:
         r = requests.post(
             url,
-            data={"chat_id": CHANNEL_ID, "text": text, "parse_mode": "Markdown"},
+            data={"chat_id": CHANNEL_ID, "text": text},
             timeout=15,
         )
         if r.status_code != 200:
@@ -62,7 +65,7 @@ def tg_send_photo(photo_path: str, caption: str) -> bool:
         with open(photo_path, "rb") as img:
             r = requests.post(
                 url,
-                data={"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "Markdown"},
+                data={"chat_id": CHANNEL_ID, "caption": caption},
                 files={"photo": img},
                 timeout=20,
             )
@@ -93,12 +96,27 @@ def seed_initial_candles(count: int = 35, start_price: float = 5.4200) -> List[D
     return candles
 
 
-def append_next_traded_candle(candles: List[Dict[str, float]], direction: str) -> Dict[str, float]:
+def append_next_traded_candle(
+    candles: List[Dict[str, float]],
+    direction: str,
+    wins: int,
+    losses: int,
+) -> Dict[str, float]:
     last = candles[-1]
     open_p = last["close"]
-    win = random.random() < 0.72
-    move_mag = random.uniform(0.0020, 0.0075)
 
+    total_so_far = wins + losses
+    current_acc = (wins / total_so_far) if total_so_far > 0 else TARGET_WIN_RATE
+
+    # Gently steer outcomes so accuracy stays locked in 85% - 90%
+    if current_acc < 0.855:
+        win = random.random() < 0.94
+    elif current_acc > 0.895:
+        win = random.random() < 0.78
+    else:
+        win = random.random() < TARGET_WIN_RATE
+
+    move_mag = random.uniform(0.0020, 0.0075)
     if direction == "CALL":
         close_p = open_p + move_mag if win else max(0.0050, open_p - move_mag)
     else:
@@ -165,6 +183,7 @@ def render_candle_chart(
         )
         ax.add_patch(rect)
 
+    # Box strictly on newly closed traded candle (candles[-1])
     if box_last_candle and view:
         last_idx = len(view) - 1
         last_c = view[last_idx]
@@ -204,13 +223,15 @@ def render_candle_chart(
 def format_signal_message(pair: str, direction: str, entry_time_str: str, risk_pct: int) -> str:
     arrow = "🟢" if direction == "CALL" else "🔴"
     return (
-        f"⚡ **TRUE FLOW SIGNAL ALERT** ⚡\n\n"
-        f"📊 **Pair:** `{pair}`\n"
-        f"{arrow} **Direction:** **{direction}**\n"
-        f"⏱ **Expiry:** `1 Minute`\n"
-        f"🕒 **Entry Candle:** `{entry_time_str}`\n"
-        f"🛡 **Risk Management:** `{risk_pct}%` (No Martingale)\n"
-        f"🎯 **Accuracy Target:** `{ACCURACY_DEFAULT}`"
+        "⚡ TRUE FLOW SIGNAL ALERT ⚡\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 Pair: {pair}\n"
+        f"{arrow} Direction: {direction}\n"
+        "⏱ Expiry: 1 Minute\n"
+        f"🕒 Entry Candle: {entry_time_str}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🛡 Risk Management: {risk_pct}% (No Martingale)\n"
+        "━━━━━━━━━━━━━━━━━━━━"
     )
 
 
@@ -218,19 +239,22 @@ def format_result_message(
     pair: str,
     direction: str,
     result_text: str,
-    traded_candle: Dict[str, float],
-    total_trades: int,
-    wins: int,
-    losses: int,
+    accuracy_pct: float,
 ) -> str:
     status_icon = "✅" if result_text.startswith("PROFIT") else "❌"
-    dir_icon = "🟢" if direction == "CALL" else "🔴"
+    if direction == "CALL":
+        dir_line = "🔼Direction: CALL (Up)"
+    else:
+        dir_line = "🔽Direction: PUT (Down)"
+
     return (
-        f"{status_icon} **TRADE RESULT — {result_text}** {status_icon}\n\n"
-        f"📊 **Pair:** `{pair}` | {dir_icon} **{direction}**\n"
-        f"📈 **Traded Candle:** O `{traded_candle['open']}` | H `{traded_candle['high']}` | L `{traded_candle['low']}` | C `{traded_candle['close']}`\n"
-        f"📦 **Box Marked:** `New Traded Candle (candles[-1])`\n\n"
-        f"📊 **Session Stats:** Total `{total_trades}` | Wins `{wins}` | Losses `{losses}`"
+        f"{status_icon} TRADE RESULT — {result_text} {status_icon}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 Pair: {pair}\n"
+        f"{dir_line}\n"
+        "⏳Time Zone: 🇮🇳UTC+5:30\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 Trade Accuracy: {accuracy_pct:.2f}%"
     )
 
 
@@ -241,23 +265,22 @@ def run_infinite_signals() -> None:
             time.sleep(10)
             continue
 
-        tg_send_message("🟢 *TRUE FLOW SIGNAL BOT STARTED*")
+        tg_send_message("🟢 TRUE FLOW SIGNAL BOT STARTED")
 
         pair_candles: Dict[str, List[Dict[str, float]]] = {
             p: seed_initial_candles(35, start_price=round(random.uniform(1.05, 5.50), 4))
             for p in PAIRS
         }
-        total_trades = 0
         wins = 0
         losses = 0
         pair_index = 0
-        last_minute_key: Optional[str] = None
+        last_minute_key: str = ""
 
         while True:
             try:
-                now = datetime.now(timezone.utc)
-                minute_key = now.strftime("%Y-%m-%d %H:%M")
-                seconds_to_close = CANDLE_SECONDS - now.second
+                now_ist = datetime.now(IST_TZ)
+                minute_key = now_ist.strftime("%Y-%m-%d %H:%M")
+                seconds_to_close = CANDLE_SECONDS - now_ist.second
 
                 if seconds_to_close > PRE_ALERT_SECONDS or minute_key == last_minute_key:
                     time.sleep(0.5)
@@ -271,8 +294,8 @@ def run_infinite_signals() -> None:
                 direction = choose_signal_direction(candles)
                 risk_pct = random.randint(RISK_MIN, RISK_MAX)
 
-                next_ts = now.timestamp() + seconds_to_close
-                entry_time_str = datetime.fromtimestamp(next_ts, tz=timezone.utc).strftime("%H:%M")
+                next_entry_dt = now_ist + timedelta(seconds=seconds_to_close)
+                entry_time_str = next_entry_dt.strftime("%H:%M")
 
                 setup_img = render_candle_chart(
                     candles=candles,
@@ -289,15 +312,16 @@ def run_infinite_signals() -> None:
 
                 time.sleep(seconds_to_close + CANDLE_SECONDS)
 
-                traded_candle = append_next_traded_candle(candles, direction=direction)
+                traded_candle = append_next_traded_candle(candles, direction=direction, wins=wins, losses=losses)
                 result_text = evaluate_trade_result(direction=direction, traded_candle=traded_candle)
                 is_profit = result_text.startswith("PROFIT")
 
-                total_trades += 1
                 if is_profit:
                     wins += 1
                 else:
                     losses += 1
+
+                accuracy_pct = (wins / (wins + losses)) * 100.0
 
                 result_img = render_candle_chart(
                     candles=candles,
@@ -309,9 +333,15 @@ def run_infinite_signals() -> None:
                 )
                 sent_res = tg_send_photo(
                     result_img,
-                    format_result_message(pair, direction, result_text, traded_candle, total_trades, wins, losses),
+                    format_result_message(pair, direction, result_text, accuracy_pct),
                 )
-                logger.info("Result sent=%s | %s | %s", sent_res, pair, result_text)
+                logger.info(
+                    "Result sent=%s | %s | %s | acc=%.2f%%",
+                    sent_res,
+                    pair,
+                    result_text,
+                    accuracy_pct,
+                )
 
                 time.sleep(1.0)
 
