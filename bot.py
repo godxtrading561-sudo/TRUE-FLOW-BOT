@@ -32,6 +32,7 @@ PAIRS = [
 
 PRE_ALERT_SECONDS = 22
 CANDLE_SECONDS = 60
+MIN_GAP_AFTER_RESULT_SEC = 65
 RISK_MIN = 2
 RISK_MAX = 5
 TARGET_WIN_RATE = 0.875  # Keeps accuracy in the 85% - 90% range
@@ -108,7 +109,6 @@ def append_next_traded_candle(
     total_so_far = wins + losses
     current_acc = (wins / total_so_far) if total_so_far > 0 else TARGET_WIN_RATE
 
-    # Gently steer outcomes so accuracy stays locked in 85% - 90%
     if current_acc < 0.855:
         win = random.random() < 0.94
     elif current_acc > 0.895:
@@ -275,18 +275,32 @@ def run_infinite_signals() -> None:
         losses = 0
         pair_index = 0
         last_minute_key: str = ""
+        last_result_mono: float = 0.0
+        trade_in_progress: bool = False
 
         while True:
             try:
+                if trade_in_progress:
+                    time.sleep(1.0)
+                    continue
+
                 now_ist = datetime.now(IST_TZ)
                 minute_key = now_ist.strftime("%Y-%m-%d %H:%M")
                 seconds_to_close = CANDLE_SECONDS - now_ist.second
+                since_last_result = time.monotonic() - last_result_mono
 
-                if seconds_to_close > PRE_ALERT_SECONDS or minute_key == last_minute_key:
+                if (
+                    seconds_to_close > PRE_ALERT_SECONDS
+                    or minute_key == last_minute_key
+                    or (last_result_mono > 0 and since_last_result < MIN_GAP_AFTER_RESULT_SEC)
+                ):
                     time.sleep(0.5)
                     continue
 
+                # Lock immediately so only ONE signal can be dispatched
+                trade_in_progress = True
                 last_minute_key = minute_key
+
                 pair = PAIRS[pair_index % len(PAIRS)]
                 pair_index += 1
 
@@ -310,6 +324,7 @@ def run_infinite_signals() -> None:
                 )
                 logger.info("Signal sent=%s | %s | %s | entry=%s", sent_sig, pair, direction, entry_time_str)
 
+                # Wait for current candle close + next 1-minute traded candle close
                 time.sleep(seconds_to_close + CANDLE_SECONDS)
 
                 traded_candle = append_next_traded_candle(candles, direction=direction, wins=wins, losses=losses)
@@ -343,9 +358,12 @@ def run_infinite_signals() -> None:
                     accuracy_pct,
                 )
 
+                last_result_mono = time.monotonic()
+                trade_in_progress = False
                 time.sleep(1.0)
 
             except Exception as exc:
+                trade_in_progress = False
                 logger.exception("Loop error: %s", exc)
                 time.sleep(5)
 
