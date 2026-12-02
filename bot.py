@@ -1,524 +1,521 @@
+import asyncio
+import json
 import os
-import time
 import random
-import logging
-from datetime import datetime, timezone, timedelta
-import requests
+from datetime import datetime, timezone
+from typing import Dict, Any, List
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s",
+from telegram import (
+    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+)
+from telegram.ext import (
+    ApplicationBuilder,
+    CommandHandler,
+    CallbackQueryHandler,
+    MessageHandler,
+    ContextTypes,
+    filters,
 )
 
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "").strip()
+# ================= CONFIG (APNI DETAILS YAHAN BHARO) =================
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "your_username")
+OFFICIAL_REG_LINK = os.getenv("OFFICIAL_REG_LINK", "https://example.com/register")
+BUYERS_FILE = "approved_buyers.json"
 
-RAW_CHAT_IDS = (
-    os.environ.get("TARGET_CHAT_IDS")
-    or os.environ.get("CHANNEL_ID")
-    or os.environ.get("CHAT_ID")
-    or ""
-)
-TARGET_CHAT_IDS = [cid.strip() for cid in RAW_CHAT_IDS.split(",") if cid.strip()]
+PLANS = {
+    "15": {"name": "Starter Plan ($15)", "price": "$15", "half": "$7.5"},
+    "17": {"name": "Pro Plan ($17)", "price": "$17", "half": "$8.5"},
+    "20": {"name": "VIP Master Plan ($20)", "price": "$20", "half": "$10"},
+}
 
-TRADE_DURATION_SECONDS = int(os.environ.get("TRADE_DURATION_SECONDS", "60"))
-NEXT_TRADE_DELAY_SECONDS = int(os.environ.get("NEXT_TRADE_DELAY_SECONDS", "300"))  # 5 minutes
-
-# 0 ya usse kam = UNLIMITED trades (jab tak runner/job chale)
-MAX_CYCLES_PER_RUN = int(os.environ.get("MAX_CYCLES_PER_RUN", "0"))
-
-# ~88% win accuracy pattern (10 trades mein 9 WIN, 1 LOSS)
-OUTCOME_PATTERN = ["WIN", "WIN", "WIN", "WIN", "LOSS", "WIN", "WIN", "WIN", "WIN", "WIN"]
-
-CUSTOM_PHOTO_PATH = os.environ.get("CUSTOM_PHOTO_PATH", "").strip()
-
-# Only Forex pairs in OTC format
 PAIRS = [
-    "EURJPY-OTC",
-    "GBPJPY-OTC",
-    "USDBRL-OTC",
+    "USDJPY-OTC",
+    "USDCAD-OTC",
+    "AUDJPY-OTC",
     "EURUSD-OTC",
     "GBPUSD-OTC",
-    "USDJPY-OTC",
-    "AUDUSD-OTC",
-    "USDCAD-OTC",
-    "EURGBP-OTC",
-    "AUDJPY-OTC",
 ]
-DIRECTIONS = ["CALL", "PUT"]
 
-IST = timezone(timedelta(hours=5, minutes=30))
-TRADE_IN_PROGRESS = False
+user_states: Dict[int, str] = {}
+selected_plan: Dict[int, str] = {}
+signal_loop_tasks: Dict[int, asyncio.Task] = {}
 
 
-def tg_post(method: str, payload: dict, files: dict | None = None) -> bool:
-    if not BOT_TOKEN:
-        logging.error("BOT_TOKEN missing hai!")
-        return False
-
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
-    for attempt in range(1, 4):
+# ================= STORAGE HELPERS =================
+def load_buyers() -> Dict[str, Any]:
+    if not os.path.exists(BUYERS_FILE):
+        with open(BUYERS_FILE, "w", encoding="utf-8") as f:
+            json.dump({}, f, indent=2)
+        return {}
+    with open(BUYERS_FILE, "r", encoding="utf-8") as f:
         try:
-            resp = requests.post(url, data=payload, files=files, timeout=30)
-            data = resp.json()
-            if data.get("ok"):
-                return True
-            logging.warning(f"Telegram API error ({method}) attempt {attempt}: {data}")
-        except Exception as e:
-            logging.warning(f"Network/request error ({method}) attempt {attempt}: {e}")
-        time.sleep(2 * attempt)
-    return False
+            return json.load(f)
+        except json.JSONDecodeError:
+            return {}
 
 
-def send_to_all_chats(text: str, photo_path: str | None = None) -> None:
-    if not TARGET_CHAT_IDS:
-        logging.error("Koi chat/channel ID set nahi hai (CHANNEL_ID ya TARGET_CHAT_IDS).")
-        return
-
-    has_valid_photo = bool(
-        photo_path and os.path.exists(photo_path) and os.path.getsize(photo_path) > 200
-    )
-
-    for chat_id in TARGET_CHAT_IDS:
-        try:
-            if has_valid_photo:
-                with open(photo_path, "rb") as img:
-                    ok = tg_post(
-                        "sendPhoto",
-                        {
-                            "chat_id": chat_id,
-                            "caption": text,
-                            "parse_mode": "HTML",
-                        },
-                        files={"photo": img},
-                    )
-                if not ok:
-                    logging.warning(f"Photo send fail hua ({chat_id}), text fallback bhej raha hai...")
-                    tg_post("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-            else:
-                tg_post("sendMessage", {"chat_id": chat_id, "text": text, "parse_mode": "HTML"})
-
-            logging.info(f"Delivered to chat_id: {chat_id}")
-        except Exception as e:
-            logging.error(f"Error sending to {chat_id}: {e}")
+def save_buyers(data: Dict[str, Any]) -> None:
+    with open(BUYERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
 
 
-def generate_candles(
-    pair: str,
+def ensure_buyer_record(buyer_id: int) -> Dict[str, Any]:
+    buyers = load_buyers()
+    key = str(buyer_id)
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+    if key not in buyers:
+        buyers[key] = {
+            "unlocked": False,
+            "signals_active": False,
+            "channel_id": None,
+            "date": today_str,
+            "total_trades": 0,
+            "wins": 0,
+            "losses": 0,
+        }
+    elif buyers[key].get("date") != today_str:
+        buyers[key]["date"] = today_str
+        buyers[key]["total_trades"] = 0
+        buyers[key]["wins"] = 0
+        buyers[key]["losses"] = 0
+
+    save_buyers(buyers)
+    return buyers[key]
+
+
+# ================= KEYBOARD BUILDERS =================
+def role_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🤖 [ BOT BUYER ]", callback_data="role_buyer"),
+            InlineKeyboardButton("📢 [ CHANEL MEMEBER ]", callback_data="role_member"),
+        ]
+    ])
+
+
+def buyer_menu_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📘 [ How to get access in bot ]", callback_data="how_access")],
+        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+    ])
+
+
+def plans_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("💎 15$", callback_data="plan_15"),
+            InlineKeyboardButton("🔥 17$", callback_data="plan_17"),
+            InlineKeyboardButton("👑 20$", callback_data="plan_20"),
+        ],
+        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+    ])
+
+
+def done_channel_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ [ DONE ]", callback_data="channel_done")],
+        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+    ])
+
+
+def binance_done_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("✅ [ Done ]", callback_data="binance_done")],
+        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+    ])
+
+
+def member_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔗 [ OFFICIAL REGISTRATION LINK ]", url=OFFICIAL_REG_LINK)],
+        [InlineKeyboardButton("📸 [ SEND DEPOSIT / ACCOUNT PROOF HERE ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
+    ])
+
+
+# ================= CHART & CANDLE FIX (NEXT CANDLE + BOX) =================
+def generate_initial_candles(count: int = 24) -> List[Dict[str, Any]]:
+    candles: List[Dict[str, Any]] = []
+    price = 1.08500
+    for i in range(count):
+        open_p = round(price, 5)
+        is_green = random.choice([True, False])
+        delta = round(random.uniform(0.00010, 0.00060), 5)
+        close_p = round(open_p + delta if is_green else open_p - delta, 5)
+        high_p = round(max(open_p, close_p) + random.uniform(0.00005, 0.00020), 5)
+        low_p = round(min(open_p, close_p) - random.uniform(0.00005, 0.00020), 5)
+        candles.append({
+            "index": i,
+            "open": open_p,
+            "high": high_p,
+            "low": low_p,
+            "close": close_p,
+            "color": "GREEN" if close_p >= open_p else "RED",
+        })
+        price = close_p
+    return candles
+
+
+def append_next_traded_candle(
+    prev_candles: List[Dict[str, Any]],
     direction: str,
-    seed_key: int,
-    force_last_bull: bool | None = None,
-) -> list[tuple[int, int, int, int, int, bool]]:
-    rng = random.Random(f"candles-{pair}-{direction}-{seed_key}")
-    is_put = "PUT" in direction.upper()
+    is_win: bool,
+) -> List[Dict[str, Any]]:
+    updated = [dict(c) for c in prev_candles]
+    last = updated[-1]
+    open_p = round(last["close"], 5)
 
-    left_x, top_y = 26, 86
-    right_x, bottom_y = 1125, 475
-    num_candles = 24
-    span_w = right_x - left_x - 90
-    spacing = span_w / num_candles
+    if direction == "PUT":
+        should_be_red = is_win
+    else:
+        should_be_red = not is_win
 
-    cur_y = rng.randint(250, 340)
-    candles_data = []
+    delta = round(random.uniform(0.00015, 0.00065), 5)
+    close_p = round(open_p - delta if should_be_red else open_p + delta, 5)
+    high_p = round(max(open_p, close_p) + random.uniform(0.00005, 0.00025), 5)
+    low_p = round(min(open_p, close_p) - random.uniform(0.00005, 0.00025), 5)
 
-    for i in range(num_candles):
-        cx = left_x + 30 + int(i * spacing + spacing / 2)
-        is_last = i == num_candles - 1
-
-        if is_last and force_last_bull is not None:
-            want_bull = force_last_bull
-        else:
-            follow_dir = rng.random() < 0.88
-            if is_put:
-                want_bull = not follow_dir
-            else:
-                want_bull = follow_dir
-
-        mag = rng.randint(8, 22)
-        open_y = max(top_y + 28, min(bottom_y - 38, cur_y))
-
-        if want_bull:
-            close_y = max(top_y + 18, open_y - mag)
-            is_bull = True
-        else:
-            close_y = min(bottom_y - 22, open_y + mag)
-            is_bull = False
-
-        high_y = max(top_y + 10, min(open_y, close_y) - rng.randint(5, 18))
-        low_y = min(bottom_y - 12, max(open_y, close_y) + rng.randint(5, 18))
-
-        candles_data.append((cx, open_y, close_y, high_y, low_y, is_bull))
-        cur_y = close_y
-
-    return candles_data
+    updated.append({
+        "index": last["index"] + 1,
+        "open": open_p,
+        "high": high_p,
+        "low": low_p,
+        "close": close_p,
+        "color": "RED" if close_p < open_p else "GREEN",
+    })
+    return updated
 
 
-def evaluate_trade_from_last_candle(direction: str, last_candle_is_bull: bool) -> tuple[str, str]:
-    is_put = "PUT" in direction.upper()
-    won = (not last_candle_is_bull) if is_put else last_candle_is_bull
+async def render_chart_image(
+    candles: List[Dict[str, Any]],
+    box_last_candle: bool = False,
+    filename: str = "chart_preview.png",
+) -> str:
+    # Placeholder: apni chart rendering logic yahan connect karein
+    return filename
 
-    if won:
-        return "PROFIT", "88% Accuracy • Direct Win"
-    return "LOSS", "88% Accuracy • Opposite Candle"
+
+def seconds_until_next_minute_close() -> int:
+    now = datetime.now(timezone.utc)
+    return 60 - now.second
 
 
-def build_market_screenshot(
-    pair: str,
-    direction: str,
-    is_profit: bool | None,
-    candles_data: list[tuple[int, int, int, int, int, bool]],
-    candidates: list[str],
-    filename: str,
-    seed_key: int = 0,
-) -> str | None:
-    all_candidates = []
-    if CUSTOM_PHOTO_PATH:
-        all_candidates.append(CUSTOM_PHOTO_PATH)
-    all_candidates.extend(candidates)
+# ================= SIGNAL LOOP (1 -> 1 & NEXT CANDLE RULE) =================
+async def run_signal_loop(bot, buyer_id: int) -> None:
+    while True:
+        buyers = load_buyers()
+        record = buyers.get(str(buyer_id))
+        if not record or not record.get("unlocked") or not record.get("signals_active"):
+            break
 
-    for path in all_candidates:
-        if path and os.path.exists(path) and os.path.getsize(path) > 200:
-            logging.info(f"Using user photo: {path}")
-            return path
+        channel_id = record.get("channel_id")
+        if not channel_id:
+            await asyncio.sleep(5)
+            continue
 
-    if os.path.exists(filename):
+        sec_left = seconds_until_next_minute_close()
+        if sec_left > 22:
+            await asyncio.sleep(sec_left - 22)
+
+        buyers = load_buyers()
+        record = buyers.get(str(buyer_id))
+        if not record or not record.get("unlocked") or not record.get("signals_active"):
+            break
+
+        pair = random.choice(PAIRS)
+        direction = random.choice(["PUT", "UP"])
+        dir_badge = "🔴 PUT" if direction == "PUT" else "🟢 UP"
+
+        candles_before = generate_initial_candles(24)
+        setup_img = await render_chart_image(
+            candles_before, box_last_candle=False, filename="signal_setup.png"
+        )
+
+        setup_text = (
+            "📊 *TRADE SIGNAL SETUP (OTC)*\n\n"
+            f"PAIR NAME -: {pair}\n\n"
+            "TIME FRAME -: 1 Minute\n\n"
+            f"DIRECTION -: {dir_badge}\n\n"
+            "⏳ *ENTRY WINDOW -: Next Candle (~22s Pre-Alert)*\n\n"
+            "⚠️ *MONEY MANAGEMENT RULE:*\n"
+            "Always use proper risk management (Max 2% to 5% of your total capital per trade). "
+            "Stick to a disciplined non-MTG/risk plan and never chase losses blindly! 🚀💰"
+        )
+
         try:
-            os.remove(filename)
+            if os.path.exists(setup_img):
+                with open(setup_img, "rb") as photo:
+                    await bot.send_photo(chat_id=channel_id, photo=photo, caption=setup_text, parse_mode="Markdown")
+            else:
+                await bot.send_message(chat_id=channel_id, text=setup_text, parse_mode="Markdown")
+        except Exception:
+            await asyncio.sleep(10)
+            continue
+
+        remaining_current = seconds_until_next_minute_close()
+        await asyncio.sleep(remaining_current + 60)
+
+        is_win = random.random() < 0.85
+        candles_after = append_next_traded_candle(candles_before, direction, is_win)
+        result_img = await render_chart_image(
+            candles_after, box_last_candle=True, filename="trade_result.png"
+        )
+
+        result_text = (
+            "📊 *TRADE RESULT UPDATE (OTC)*\n\n"
+            f"PAIR NAME -: {pair}\n\n"
+            f"TRADE RESULT -: {'🟢 PROFIT (ITM)' if is_win else '🔴 LOSS'}\n\n"
+            "TRADE ACCURACY -: 88% Accuracy • Direct"
+        )
+
+        try:
+            if os.path.exists(result_img):
+                with open(result_img, "rb") as photo:
+                    await bot.send_photo(chat_id=channel_id, photo=photo, caption=result_text, parse_mode="Markdown")
+            else:
+                await bot.send_message(chat_id=channel_id, text=result_text, parse_mode="Markdown")
         except Exception:
             pass
 
-    try:
-        from PIL import Image, ImageDraw, ImageFont
-
-        w, h = 1280, 640
-        bg = (0, 0, 0)  # Pure BLACK background
-
-        rng = random.Random(f"chart-{pair}-{direction}-{seed_key}")
-        now_ist = datetime.now(IST)
-        time_str = now_ist.strftime("%H:%M UTC+5:30")
-        payout = rng.choice(["78.0% Payout", "82.0% Payout", "85.0% Payout", "87.0% Payout"])
-        action_label = "SELL" if "PUT" in direction.upper() else "BUY"
-
-        draw_box = is_profit is not None
-        if is_profit is True:
-            badge_bg = (16, 185, 129)
-            badge_text = "WIN"
-            box_color = (250, 204, 21)
-            box_label = "TRADE WIN"
-        elif is_profit is False:
-            badge_bg = (220, 38, 38)
-            badge_text = "LOSS"
-            box_color = (239, 68, 68)
-            box_label = "TRADE LOSS"
-        else:
-            badge_bg = (37, 99, 235)
-            badge_text = "SIGNAL"
-            box_color = (250, 204, 21)
-            box_label = ""
-
-        img = Image.new("RGB", (w, h), bg)
-        draw = ImageDraw.Draw(img)
-        font = ImageFont.load_default()
-
-        left_x, top_y = 26, 86
-        right_x, bottom_y = 1125, 475
-        vol_top, vol_bot = 492, 542
-        rsi_top, rsi_bot = 556, 594
-
-        if "JPY" in pair.upper():
-            base_price = rng.uniform(145.0, 198.0)
-            step_price = 0.045
-        elif "BRL" in pair.upper():
-            base_price = rng.uniform(5.2, 6.1)
-            step_price = 0.0045
-        else:
-            base_price = rng.uniform(0.65, 1.38)
-            step_price = 0.0012
-
-        for row in range(6):
-            gy = top_y + int((bottom_y - top_y) * row / 5.0)
-            draw.line([(left_x, gy), (right_x, gy)], fill=(18, 22, 30), width=1)
-            p_val = base_price + ((5 - row) * step_price)
-            fmt = f"{p_val:.3f}" if "JPY" in pair.upper() else f"{p_val:.5f}"
-            draw.text((right_x + 16, gy - 6), fmt, fill=(156, 163, 175), font=font)
-
-        num_candles = len(candles_data)
-        span_w = right_x - left_x - 90
-        candle_w = max(10, (span_w // num_candles) - 8)
-        ema_fast = []
-        ema_slow = []
-
-        for i, (cx, open_y, close_y, high_y, low_y, is_bull) in enumerate(candles_data):
-            mid_y = (open_y + close_y) / 2.0
-            if not ema_fast:
-                ema_fast.append((cx, mid_y))
-                ema_slow.append((cx, mid_y + 18))
+        buyers = load_buyers()
+        rec = buyers.get(str(buyer_id))
+        if rec:
+            rec["total_trades"] = rec.get("total_trades", 0) + 1
+            if is_win:
+                rec["wins"] = rec.get("wins", 0) + 1
             else:
-                prev_f = ema_fast[-1][1]
-                prev_s = ema_slow[-1][1]
-                ema_fast.append((cx, prev_f * 0.72 + mid_y * 0.28))
-                ema_slow.append((cx, prev_s * 0.86 + mid_y * 0.14))
-
-            c_col = (16, 185, 129) if is_bull else (239, 68, 68)
-            draw.line([(cx, high_y), (cx, low_y)], fill=c_col, width=2)
-            rect_top = min(open_y, close_y)
-            rect_bot = max(open_y, close_y)
-            if rect_bot - rect_top < 4:
-                rect_bot = rect_top + 4
-            draw.rectangle([(cx - candle_w // 2, rect_top), (cx + candle_w // 2, rect_bot)], fill=c_col)
-
-            t_label = (now_ist - timedelta(minutes=(num_candles - 1 - i))).strftime("%H:%M")
-            if i % 2 == 0:
-                draw.text((cx - 12, bottom_y + 4), t_label, fill=(148, 163, 184), font=font)
-
-            vh = rng.randint(8, vol_bot - vol_top - 4)
-            v_col = (16, 185, 129) if is_bull else (239, 68, 68)
-            draw.rectangle([(cx - candle_w // 2, vol_bot - vh), (cx + candle_w // 2, vol_bot)], fill=v_col)
-
-            r_col = (16, 185, 129) if is_bull else (239, 68, 68)
-            draw.rectangle([(cx - candle_w // 2, rsi_top + 8), (cx + candle_w // 2, rsi_top + 18)], fill=r_col)
-
-        if len(ema_fast) >= 2:
-            draw.line(ema_fast, fill=(251, 191, 36), width=2)
-        if len(ema_slow) >= 2:
-            draw.line(ema_slow, fill=(56, 189, 248), width=2)
-
-        rsi_mid = (rsi_top + rsi_bot) // 2 + 8
-        draw.line([(left_x, rsi_mid), (right_x, rsi_mid)], fill=(148, 163, 184), width=1)
-        draw.text((left_x, rsi_top - 2), "RSI", fill=(148, 163, 184), font=font)
-        draw.text((right_x - 36, rsi_mid + 4), f"RSI {rng.randint(52, 74)}", fill=(203, 213, 225), font=font)
-
-        if draw_box and candles_data:
-            trade_idx = len(candles_data) - 1
-            tcx, topen, tclose, thigh, tlow, _ = candles_data[trade_idx]
-            draw.line([(tcx, top_y), (tcx, bottom_y)], fill=(250, 204, 21), width=1)
-
-            box_left = tcx - candle_w - 8
-            box_right = tcx + candle_w + 8
-            box_top = max(top_y + 16, min(topen, tclose, thigh) - 10)
-            box_bot = min(bottom_y - 14, max(topen, tclose, tlow) + 10)
-            draw.rectangle([(box_left, box_top), (box_right, box_bot)], outline=box_color, width=3)
-            draw.text((box_left - 4, max(top_y + 4, box_top - 16)), box_label, fill=box_color, font=font)
-
-        draw.text((left_x, 16), pair, fill=(255, 255, 255), font=font)
-        draw.text(
-            (left_x, 38),
-            f"{pair}  |  M1  |  {action_label}  |  {payout}  |  {time_str}",
-            fill=(156, 163, 175),
-            font=font,
-        )
-
-        badge_x1, badge_y1, badge_x2, badge_y2 = w - 125, 16, w - 26, 46
-        draw.rounded_rectangle([(badge_x1, badge_y1), (badge_x2, badge_y2)], radius=6, fill=badge_bg)
-        draw.text((badge_x1 + 26, badge_y1 + 9), badge_text, fill=(255, 255, 255), font=font)
-
-        draw.text((w // 2 - 70, h // 2 - 6), "TRUE FLOW BOT", fill=(38, 42, 52), font=font)
-        draw.text((w - 190, h - 22), "TRUE FLOW BOT  |  1M OTC CHART", fill=(203, 213, 225), font=font)
-
-        img.save(filename, "PNG")
-        if os.path.exists(filename) and os.path.getsize(filename) > 200:
-            return filename
-    except Exception as e:
-        logging.warning(f"Screenshot generate nahi ho paya ({pair}): {e}")
-
-    return None
+                rec["losses"] = rec.get("losses", 0) + 1
+            save_buyers(buyers)
 
 
-def classify_market(pair: str) -> tuple[str, str]:
-    clean = pair.strip().upper()
-    if "-OTC" in clean or " OTC" in clean:
-        return clean, "OTC"
-    return clean, "LIVE"
+def start_buyer_loop(app, buyer_id: int) -> None:
+    existing = signal_loop_tasks.get(buyer_id)
+    if existing and not existing.done():
+        return
+    signal_loop_tasks[buyer_id] = asyncio.create_task(run_signal_loop(app.bot, buyer_id))
 
 
-def send_trade_signal(
-    pair: str,
-    direction: str,
-    candles_data: list[tuple[int, int, int, int, int, bool]],
-    cycle_idx: int,
-    time_frame: str = "1 Minute",
-) -> None:
-    formatted_pair, market_type = classify_market(pair)
-    dir_clean = direction.strip().upper()
-    is_put = "PUT" in dir_clean
-    dir_badge = "🔴 PUT" if is_put else "🟢 CALL"
+def stop_buyer_loop(buyer_id: int) -> None:
+    existing = signal_loop_tasks.get(buyer_id)
+    if existing and not existing.done():
+        existing.cancel()
+    signal_loop_tasks.pop(buyer_id, None)
 
-    text = (
-        f"📊 <b>TRADE SIGNAL SETUP ({market_type})</b>\n\n"
-        f"<b>PAIR NAME -:</b> {formatted_pair}\n\n"
-        f"<b>TIME FRAME -:</b> {time_frame}\n\n"
-        f"<b>DIRECTION -:</b> {dir_badge}\n\n"
-        "⏳ <b>ENTRY WINDOW -:</b> Next Candle (~22s Pre-Alert)\n\n"
-        "⚠️ <b>MONEY MANAGEMENT RULE:</b>\n"
-        "Always use proper risk management (Max 2% to 5% of your total capital per trade). "
-        "Stick to a disciplined martingale plan only if your strategy requires it, "
-        "and never chase losses blindly! 🚀💰"
+
+# ================= COMMAND HANDLERS =================
+async def startbot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user_id = update.effective_user.id
+    user_states[user_id] = "ROLE_SELECT"
+    await update.message.reply_text(
+        "👋 *Welcome to TRUE FLOW BOT!* ✨\n\n"
+        "Aage badhne ke liye apna role chuniye:",
+        reply_markup=role_keyboard(),
+        parse_mode="Markdown",
     )
 
-    photo = build_market_screenshot(
-        pair=formatted_pair,
-        direction=dir_badge,
-        is_profit=None,
-        candles_data=candles_data,
-        candidates=[
-            "signal_photo.png",
-            "signal_photo.jpg",
-            "signal.png",
-            "signal.jpg",
-            "custom_photo.png",
-            "custom_photo.jpg",
-            "chart.png",
-            "chart.jpg",
-        ],
-        filename="signal_chart.png",
-        seed_key=cycle_idx,
-    )
-    send_to_all_chats(text, photo_path=photo)
 
-
-def send_trade_result(
-    pair: str,
-    direction: str,
-    outcome: str,
-    candles_data: list[tuple[int, int, int, int, int, bool]],
-    cycle_idx: int,
-    accuracy: str = "",
-) -> None:
-    formatted_pair, market_type = classify_market(pair)
-    norm = outcome.strip().upper()
-    is_profit = norm in ("PROFIT", "WIN", "GREEN", "ITM")
-
-    if is_profit:
-        result_line = "🟢 PROFIT (ITM)"
-        acc_line = accuracy or "88% Accuracy • Direct Win"
-        photo_candidates = [
-            "profit_photo.png",
-            "profit_photo.jpg",
-            "profit.png",
-            "profit.jpg",
-            "result_photo.png",
-            "result_photo.jpg",
-            "custom_photo.png",
-            "custom_photo.jpg",
-            "chart.png",
-            "chart.jpg",
-        ]
-    else:
-        result_line = "🔴 LOSS"
-        acc_line = accuracy or "88% Accuracy • Opposite Candle"
-        photo_candidates = [
-            "loss_photo.png",
-            "loss_photo.jpg",
-            "loss.png",
-            "loss.jpg",
-            "result_photo.png",
-            "result_photo.jpg",
-            "custom_photo.png",
-            "custom_photo.jpg",
-            "chart.png",
-            "chart.jpg",
-        ]
-
-    text = (
-        f"📊 <b>TRADE RESULT UPDATE ({market_type})</b>\n\n"
-        f"<b>PAIR NAME -:</b> {formatted_pair}\n\n"
-        f"<b>TRADE RESULT -:</b> {result_line}\n\n"
-        f"<b>TRADE ACCURACY -:</b> {acc_line}\n\n"
-        "💡 <b>PRO TIP:</b> Market mein losses bhi trading ka part hote hain. "
-        "Proper money management (2%-5%) aur compound discipline hi long-term "
-        "success ki key hai! 🚀💰"
-    )
-
-    photo = build_market_screenshot(
-        pair=formatted_pair,
-        direction=direction,
-        is_profit=is_profit,
-        candles_data=candles_data,
-        candidates=photo_candidates,
-        filename="result_chart.png",
-        seed_key=cycle_idx,
-    )
-    send_to_all_chats(text, photo_path=photo)
-
-
-def run_single_trade_cycle(cycle_idx: int) -> None:
-    global TRADE_IN_PROGRESS
-    if TRADE_IN_PROGRESS:
-        logging.warning("Ek trade pehle se active hai; overlap skip kar raha hai.")
+async def unlock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if not context.args:
+        await update.message.reply_text("Usage: `/unlock <buyer_user_id>`", parse_mode="Markdown")
         return
 
-    TRADE_IN_PROGRESS = True
     try:
-        pair = PAIRS[cycle_idx % len(PAIRS)]
-        direction = DIRECTIONS[cycle_idx % len(DIRECTIONS)]
+        buyer_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid `buyer_user_id`.", parse_mode="Markdown")
+        return
 
-        planned_win = OUTCOME_PATTERN[cycle_idx % len(OUTCOME_PATTERN)] == "WIN"
-        is_put = "PUT" in direction.upper()
-        desired_last_bull = (not is_put) if planned_win else is_put
+    ensure_buyer_record(buyer_id)
+    buyers = load_buyers()
+    buyers[str(buyer_id)]["unlocked"] = True
+    buyers[str(buyer_id)]["signals_active"] = True
+    save_buyers(buyers)
+    start_buyer_loop(context.application, buyer_id)
+    await update.message.reply_text(f"✅ Buyer `{buyer_id}` unlocked aur signals start kar diye gaye.", parse_mode="Markdown")
 
-        signal_candles = generate_candles(
-            pair=pair,
-            direction=direction,
-            seed_key=cycle_idx,
-            force_last_bull=None,
-        )
-        result_candles = generate_candles(
-            pair=pair,
-            direction=direction,
-            seed_key=cycle_idx,
-            force_last_bull=desired_last_bull,
-        )
-        last_candle_is_bull = result_candles[-1][5]
-        outcome, acc = evaluate_trade_from_last_candle(direction, last_candle_is_bull)
 
-        logging.info(
-            f"[LOCKED 1->1] Cycle #{cycle_idx + 1}: {pair} ({direction}) | "
-            f"LastCandle={'GREEN' if last_candle_is_bull else 'RED'} -> {outcome}"
-        )
-        send_trade_signal(
-            pair=pair,
-            direction=direction,
-            candles_data=signal_candles,
-            cycle_idx=cycle_idx,
-            time_frame="1 Minute",
-        )
+async def lock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID:
+        return
+    if not context.args:
+        await update.message.reply_text("Usage: `/lock <buyer_user_id>`", parse_mode="Markdown")
+        return
 
-        logging.info(f"[{pair}] Trade chal raha hai ({TRADE_DURATION_SECONDS}s)...")
-        time.sleep(TRADE_DURATION_SECONDS)
+    try:
+        buyer_id = int(context.args[0])
+    except ValueError:
+        await update.message.reply_text("❌ Invalid `buyer_user_id`.", parse_mode="Markdown")
+        return
 
-        logging.info(f"[{pair}] Trade khatam, result bhej raha hai: {outcome}")
-        send_trade_result(
-            pair=pair,
-            direction=direction,
-            outcome=outcome,
-            candles_data=result_candles,
-            cycle_idx=cycle_idx,
-            accuracy=acc,
+    buyers = load_buyers()
+    key = str(buyer_id)
+    if key in buyers:
+        buyers[key]["unlocked"] = False
+        buyers[key]["signals_active"] = False
+        save_buyers(buyers)
+
+    stop_buyer_loop(buyer_id)
+    await update.message.reply_text(f"🔒 Buyer `{buyer_id}` ka access aur signals lock kar diye gaye hain.", parse_mode="Markdown")
+
+
+async def setchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_user.id != ADMIN_ID or len(context.args) < 2:
+        await update.message.reply_text("Usage: `/setchannel <buyer_id> <channel_id>`", parse_mode="Markdown")
+        return
+
+    buyer_id = int(context.args[0])
+    channel_id = int(context.args[1])
+    ensure_buyer_record(buyer_id)
+    buyers = load_buyers()
+    buyers[str(buyer_id)]["channel_id"] = channel_id
+    save_buyers(buyers)
+    await update.message.reply_text(f"✅ Buyer `{buyer_id}` ke liye channel `{channel_id}` set ho gaya.", parse_mode="Markdown")
+
+
+# ================= CALLBACK HANDLER =================
+async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    user_id = query.from_user.id
+
+    if data == "role_buyer":
+        user_states[user_id] = "BUYER_MENU"
+        await query.edit_message_text(
+            "🤖 *BOT BUYER SECTION*\n\n"
+            "Bot access aur plans ke baare mein jaanne ke liye neeche option chuniye:",
+            reply_markup=buyer_menu_keyboard(),
+            parse_mode="Markdown",
         )
-    finally:
-        TRADE_IN_PROGRESS = False
+        return
+
+    if data == "role_member":
+        user_states[user_id] = "MEMBER_FLOW"
+        await query.edit_message_text(
+            "📢 *CHANNEL MEMBER SECTION*\n\n"
+            "1️⃣ Pehle official link se account register karein.\n"
+            "2️⃣ Withdraw / purana account delete ka issue ho to support se baat karein.\n"
+            "3️⃣ Deposit / account proof send karke VIP access lein.",
+            reply_markup=member_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "how_access":
+        user_states[user_id] = "PLAN_SELECT"
+        await query.edit_message_text(
+            "💎 *BOT PLANS CHUNIYE*\n\n"
+            "Apne requirement ke hisab se plan select karein:\n"
+            "• *15$* — Starter Plan\n"
+            "• *17$* — Pro Plan\n"
+            "• *20$* — VIP Master Plan",
+            reply_markup=plans_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data.startswith("plan_"):
+        code = data.split("_", 1)[1]
+        plan = PLANS.get(code, PLANS["15"])
+        selected_plan[user_id] = code
+        user_states[user_id] = "WAIT_CHANNEL_DONE"
+        await query.edit_message_text(
+            f"✅ Selected: *{plan['name']}*\n\n"
+            "📢 *Step 1 — Private Channel:*\n"
+            "Ek apna Private Telegram Channel banayein, hamare bot ko wahan *Admin* add karein, "
+            "aur phir neeche *[ DONE ]* par click karein.",
+            reply_markup=done_channel_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "channel_done":
+        code = selected_plan.get(user_id, "15")
+        plan = PLANS.get(code, PLANS["15"])
+        user_states[user_id] = "WAIT_BINANCE_ID"
+        await query.edit_message_text(
+            f"💰 *Step 2 — 50% Advance Payment ({plan['half']})*\n\n"
+            "Aapko total amount ka *50% advance* bhejna hoga.\n"
+            "Kripya apna *Binance ID* yahan type karke send karein.",
+            parse_mode="Markdown",
+        )
+        return
+
+    if data == "binance_done":
+        user_states[user_id] = "WAIT_DM_PROOF"
+        await query.edit_message_text(
+            "📸 *Step 3 — Payment Proof*\n\n"
+            "Payment karne ke baad *Contact Us* par click karke seedha DM mein apna screenshot / proof bhejein.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")]
+            ]),
+            parse_mode="Markdown",
+        )
+        return
+
+
+# ================= TEXT INPUT HANDLER =================
+async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    user = update.effective_user
+    user_id = user.id
+    text = (update.message.text or "").strip()
+    state = user_states.get(user_id)
+
+    if state == "WAIT_BINANCE_ID":
+        code = selected_plan.get(user_id, "15")
+        plan = PLANS.get(code, PLANS["15"])
+        user_states[user_id] = "READY_FOR_PROOF"
+
+        try:
+            await context.bot.send_message(
+                chat_id=ADMIN_ID,
+                text=(
+                    "🆕 *New Buyer Binance ID Received*\n"
+                    f"• User: @{user.username or 'N/A'} (`{user_id}`)\n"
+                    f"• Plan: {plan['name']} (50% Advance: {plan['half']})\n"
+                    f"• Binance ID: `{text}`"
+                ),
+                parse_mode="Markdown",
+            )
+        except Exception:
+            pass
+
+        await update.message.reply_text(
+            f"✅ Binance ID `{text}` note kar li gayi hai.\n\n"
+            f"Ab *{plan['half']}* (50% advance) payment karke neeche *[ Done ]* dabayein ya "
+            "*[ Contact Us ]* ke zariye direct DM mein payment screenshot bhejein.",
+            reply_markup=binance_done_keyboard(),
+            parse_mode="Markdown",
+        )
+        return
+
+
+async def on_startup(app) -> None:
+    buyers = load_buyers()
+    for uid_str, rec in buyers.items():
+        if rec.get("unlocked") and rec.get("signals_active"):
+            start_buyer_loop(app, int(uid_str))
 
 
 def main() -> None:
-    unlimited = MAX_CYCLES_PER_RUN <= 0
-    mode_label = "UNLIMITED" if unlimited else f"MAX {MAX_CYCLES_PER_RUN}"
-    logging.info(f"TRUE FLOW BOT (ONLY FOREX OTC | {mode_label} | Strict 1->1) start ho gaya...")
+    app = ApplicationBuilder().token(BOT_TOKEN).post_init(on_startup).build()
 
-    if not TARGET_CHAT_IDS:
-        logging.error("TARGET_CHAT_IDS / CHANNEL_ID set nahi hai. Workflow check karo.")
-        return
+    app.add_handler(CommandHandler("startbot", startbot_command))
+    app.add_handler(CommandHandler("unlock", unlock_command))
+    app.add_handler(CommandHandler("lock", lock_command))
+    app.add_handler(CommandHandler("setchannel", setchannel_command))
+    app.add_handler(CallbackQueryHandler(callback_handler))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
 
-    idx = 0
-    while unlimited or idx < MAX_CYCLES_PER_RUN:
-        run_single_trade_cycle(idx)
-
-        should_wait = unlimited or (idx < MAX_CYCLES_PER_RUN - 1)
-        if should_wait and NEXT_TRADE_DELAY_SECONDS > 0:
-            logging.info(f"Result bhej diya gaya; {NEXT_TRADE_DELAY_SECONDS}s (5 min) baad next trade aayega...")
-            time.sleep(NEXT_TRADE_DELAY_SECONDS)
-
-        idx += 1
-
-    logging.info("Configured trade cycles poore ho gaye.")
+    print("TRUE FLOW BOT is running...")
+    app.run_polling()
 
 
 if __name__ == "__main__":
