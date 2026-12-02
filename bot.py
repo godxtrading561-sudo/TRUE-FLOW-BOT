@@ -17,11 +17,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("true_flow_signal")
 
-# ==========================================
-# APNA TOKEN AUR CHAT_ID YAHAN DALO
-# ==========================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-CHAT_ID: Union[int, str] = os.getenv("CHAT_ID", "-1001234567890")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "").strip()
+CHANNEL_ID: Union[int, str] = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else CHANNEL_ID_RAW
 
 PAIRS = [
     "USD/BRL OTC",
@@ -46,7 +44,7 @@ def tg_send_message(text: str) -> bool:
     try:
         r = requests.post(
             url,
-            data={"chat_id": CHAT_ID, "text": text, "parse_mode": "Markdown"},
+            data={"chat_id": CHANNEL_ID, "text": text, "parse_mode": "Markdown"},
             timeout=15,
         )
         if r.status_code != 200:
@@ -64,7 +62,7 @@ def tg_send_photo(photo_path: str, caption: str) -> bool:
         with open(photo_path, "rb") as img:
             r = requests.post(
                 url,
-                data={"chat_id": CHAT_ID, "caption": caption, "parse_mode": "Markdown"},
+                data={"chat_id": CHANNEL_ID, "caption": caption, "parse_mode": "Markdown"},
                 files={"photo": img},
                 timeout=20,
             )
@@ -167,7 +165,6 @@ def render_candle_chart(
         )
         ax.add_patch(rect)
 
-    # Box strictly on newly closed traded candle (candles[-1])
     if box_last_candle and view:
         last_idx = len(view) - 1
         last_c = view[last_idx]
@@ -239,8 +236,8 @@ def format_result_message(
 
 def run_infinite_signals() -> None:
     while True:
-        if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
-            logger.error("BOT_TOKEN set nahi hai! 10s baad dobara check hoga...")
+        if not BOT_TOKEN or not CHANNEL_ID:
+            logger.error("BOT_TOKEN ya CHANNEL_ID missing hai! Secrets check karo.")
             time.sleep(10)
             continue
 
@@ -277,7 +274,6 @@ def run_infinite_signals() -> None:
                 next_ts = now.timestamp() + seconds_to_close
                 entry_time_str = datetime.fromtimestamp(next_ts, tz=timezone.utc).strftime("%H:%M")
 
-                # Signal chart (no box)
                 setup_img = render_candle_chart(
                     candles=candles,
                     pair=pair,
@@ -291,7 +287,6 @@ def run_infinite_signals() -> None:
                 )
                 logger.info("Signal sent=%s | %s | %s | entry=%s", sent_sig, pair, direction, entry_time_str)
 
-                # Wait for current candle close + next 1-minute candle close
                 time.sleep(seconds_to_close + CANDLE_SECONDS)
 
                 traded_candle = append_next_traded_candle(candles, direction=direction)
@@ -304,7 +299,6 @@ def run_infinite_signals() -> None:
                 else:
                     losses += 1
 
-                # Result chart (box strictly on newly closed candle[-1])
                 result_img = render_candle_chart(
                     candles=candles,
                     pair=pair,
