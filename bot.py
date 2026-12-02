@@ -279,19 +279,22 @@ async def run_signal_loop() -> None:
         wins = 0
         losses = 0
         pair_index = 0
+        last_signaled_minute_key: Optional[str] = None
 
         logger.info("Signal engine started infinitely for chat_id=%s", CHAT_ID)
 
         while True:
             try:
                 now = datetime.now(timezone.utc)
-                sec_in_minute = now.second
-                seconds_to_close = CANDLE_SECONDS - sec_in_minute
+                minute_key = now.strftime("%Y-%m-%d %H:%M")
+                seconds_to_close = CANDLE_SECONDS - now.second
 
-                if seconds_to_close != PRE_ALERT_SECONDS:
+                # Trigger inside pre-alert window (<= 22s before close), once per minute
+                if seconds_to_close > PRE_ALERT_SECONDS or minute_key == last_signaled_minute_key:
                     await asyncio.sleep(0.5)
                     continue
 
+                last_signaled_minute_key = minute_key
                 pair = PAIRS[pair_index % len(PAIRS)]
                 pair_index += 1
 
@@ -326,7 +329,13 @@ async def run_signal_loop() -> None:
                         caption=signal_text,
                         parse_mode="Markdown",
                     )
-                logger.info("Sent signal for %s [%s] entry=%s", pair, direction, entry_time_str)
+                logger.info(
+                    "Sent signal for %s [%s] entry=%s (seconds_to_close=%ss)",
+                    pair,
+                    direction,
+                    entry_time_str,
+                    seconds_to_close,
+                )
 
                 await asyncio.sleep(seconds_to_close + CANDLE_SECONDS)
 
@@ -368,7 +377,7 @@ async def run_signal_loop() -> None:
                     )
                 logger.info("Sent result [%s] for %s", result_text, pair)
 
-                await asyncio.sleep(1.2)
+                await asyncio.sleep(1.0)
 
             except TelegramError as tg_err:
                 logger.error("Telegram API error: %s", tg_err)
