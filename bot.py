@@ -5,32 +5,17 @@ import random
 from datetime import datetime, timezone
 from typing import Dict, Any, List
 
-from telegram import (
-    Update,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-)
+from telegram import Update
 from telegram.ext import (
     ApplicationBuilder,
     CommandHandler,
-    CallbackQueryHandler,
-    MessageHandler,
     ContextTypes,
-    filters,
 )
 
 # ================= CONFIG (APNI DETAILS YAHAN BHARO) =================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
-ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "your_username")
-OFFICIAL_REG_LINK = os.getenv("OFFICIAL_REG_LINK", "https://example.com/register")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))  # Apni numeric Telegram ID yahan daalein
 BUYERS_FILE = "approved_buyers.json"
-
-PLANS = {
-    "15": {"name": "Starter Plan ($15)", "price": "$15", "half": "$7.5"},
-    "17": {"name": "Pro Plan ($17)", "price": "$17", "half": "$8.5"},
-    "20": {"name": "VIP Master Plan ($20)", "price": "$20", "half": "$10"},
-}
 
 PAIRS = [
     "USDJPY-OTC",
@@ -40,8 +25,6 @@ PAIRS = [
     "GBPUSD-OTC",
 ]
 
-user_states: Dict[int, str] = {}
-selected_plan: Dict[int, str] = {}
 signal_loop_tasks: Dict[int, asyncio.Task] = {}
 
 
@@ -88,56 +71,6 @@ def ensure_buyer_record(buyer_id: int) -> Dict[str, Any]:
     return buyers[key]
 
 
-# ================= KEYBOARD BUILDERS =================
-def role_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🤖 [ BOT BUYER ]", callback_data="role_buyer"),
-            InlineKeyboardButton("📢 [ CHANEL MEMEBER ]", callback_data="role_member"),
-        ]
-    ])
-
-
-def buyer_menu_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📘 [ How to get access in bot ]", callback_data="how_access")],
-        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-    ])
-
-
-def plans_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("💎 15$", callback_data="plan_15"),
-            InlineKeyboardButton("🔥 17$", callback_data="plan_17"),
-            InlineKeyboardButton("👑 20$", callback_data="plan_20"),
-        ],
-        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-    ])
-
-
-def done_channel_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ [ DONE ]", callback_data="channel_done")],
-        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-    ])
-
-
-def binance_done_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ [ Done ]", callback_data="binance_done")],
-        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-    ])
-
-
-def member_keyboard() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("🔗 [ OFFICIAL REGISTRATION LINK ]", url=OFFICIAL_REG_LINK)],
-        [InlineKeyboardButton("📸 [ SEND DEPOSIT / ACCOUNT PROOF HERE ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-        [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")],
-    ])
-
-
 # ================= CHART & CANDLE FIX (NEXT CANDLE + BOX) =================
 def generate_initial_candles(count: int = 24) -> List[Dict[str, Any]]:
     candles: List[Dict[str, Any]] = []
@@ -166,10 +99,15 @@ def append_next_traded_candle(
     direction: str,
     is_win: bool,
 ) -> List[Dict[str, Any]]:
+    """
+    Nayi (next) traded candle ko purani candles ke aage APPEND karta hai,
+    taaki result chart mein nayi candle dikhe aur box usi nayi candle par bane.
+    """
     updated = [dict(c) for c in prev_candles]
     last = updated[-1]
     open_p = round(last["close"], 5)
 
+    # PUT -> RED candle = WIN; UP -> GREEN candle = WIN
     if direction == "PUT":
         should_be_red = is_win
     else:
@@ -196,7 +134,12 @@ async def render_chart_image(
     box_last_candle: bool = False,
     filename: str = "chart_preview.png",
 ) -> str:
-    # Placeholder: apni chart rendering logic yahan connect karein
+    """
+    Yahan apni chart image rendering logic connect karein:
+    - box_last_candle=False -> Signal setup screenshot (bina box ke)
+    - box_last_candle=True  -> Result screenshot (naya candle append hone ke baad,
+                              box sirf candles[-1] par draw karega)
+    """
     return filename
 
 
@@ -218,6 +161,7 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
             await asyncio.sleep(5)
             continue
 
+        # Current 1m candle close hone se ~22s pehle pre-alert
         sec_left = seconds_until_next_minute_close()
         if sec_left > 22:
             await asyncio.sleep(sec_left - 22)
@@ -257,9 +201,11 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
             await asyncio.sleep(10)
             continue
 
+        # Current candle close + Next (traded) 1-minute candle expire hone ka wait
         remaining_current = seconds_until_next_minute_close()
         await asyncio.sleep(remaining_current + 60)
 
+        # Next traded candle append karo aur usi nayi candle par box banao
         is_win = random.random() < 0.85
         candles_after = append_next_traded_candle(candles_before, direction, is_win)
         result_img = await render_chart_image(
@@ -307,16 +253,9 @@ def stop_buyer_loop(buyer_id: int) -> None:
     signal_loop_tasks.pop(buyer_id, None)
 
 
-# ================= COMMAND HANDLERS =================
-async def startbot_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user_id = update.effective_user.id
-    user_states[user_id] = "ROLE_SELECT"
-    await update.message.reply_text(
-        "👋 *Welcome to TRUE FLOW BOT!* ✨\n\n"
-        "Aage badhne ke liye apna role chuniye:",
-        reply_markup=role_keyboard(),
-        parse_mode="Markdown",
-    )
+# ================= ADMIN COMMAND HANDLERS =================
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text("🤖 *TRUE FLOW BOT* active hai.", parse_mode="Markdown")
 
 
 async def unlock_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -379,124 +318,6 @@ async def setchannel_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await update.message.reply_text(f"✅ Buyer `{buyer_id}` ke liye channel `{channel_id}` set ho gaya.", parse_mode="Markdown")
 
 
-# ================= CALLBACK HANDLER =================
-async def callback_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    await query.answer()
-    data = query.data
-    user_id = query.from_user.id
-
-    if data == "role_buyer":
-        user_states[user_id] = "BUYER_MENU"
-        await query.edit_message_text(
-            "🤖 *BOT BUYER SECTION*\n\n"
-            "Bot access aur plans ke baare mein jaanne ke liye neeche option chuniye:",
-            reply_markup=buyer_menu_keyboard(),
-            parse_mode="Markdown",
-        )
-        return
-
-    if data == "role_member":
-        user_states[user_id] = "MEMBER_FLOW"
-        await query.edit_message_text(
-            "📢 *CHANNEL MEMBER SECTION*\n\n"
-            "1️⃣ Pehle official link se account register karein.\n"
-            "2️⃣ Withdraw / purana account delete ka issue ho to support se baat karein.\n"
-            "3️⃣ Deposit / account proof send karke VIP access lein.",
-            reply_markup=member_keyboard(),
-            parse_mode="Markdown",
-        )
-        return
-
-    if data == "how_access":
-        user_states[user_id] = "PLAN_SELECT"
-        await query.edit_message_text(
-            "💎 *BOT PLANS CHUNIYE*\n\n"
-            "Apne requirement ke hisab se plan select karein:\n"
-            "• *15$* — Starter Plan\n"
-            "• *17$* — Pro Plan\n"
-            "• *20$* — VIP Master Plan",
-            reply_markup=plans_keyboard(),
-            parse_mode="Markdown",
-        )
-        return
-
-    if data.startswith("plan_"):
-        code = data.split("_", 1)[1]
-        plan = PLANS.get(code, PLANS["15"])
-        selected_plan[user_id] = code
-        user_states[user_id] = "WAIT_CHANNEL_DONE"
-        await query.edit_message_text(
-            f"✅ Selected: *{plan['name']}*\n\n"
-            "📢 *Step 1 — Private Channel:*\n"
-            "Ek apna Private Telegram Channel banayein, hamare bot ko wahan *Admin* add karein, "
-            "aur phir neeche *[ DONE ]* par click karein.",
-            reply_markup=done_channel_keyboard(),
-            parse_mode="Markdown",
-        )
-        return
-
-    if data == "channel_done":
-        code = selected_plan.get(user_id, "15")
-        plan = PLANS.get(code, PLANS["15"])
-        user_states[user_id] = "WAIT_BINANCE_ID"
-        await query.edit_message_text(
-            f"💰 *Step 2 — 50% Advance Payment ({plan['half']})*\n\n"
-            "Aapko total amount ka *50% advance* bhejna hoga.\n"
-            "Kripya apna *Binance ID* yahan type karke send karein.",
-            parse_mode="Markdown",
-        )
-        return
-
-    if data == "binance_done":
-        user_states[user_id] = "WAIT_DM_PROOF"
-        await query.edit_message_text(
-            "📸 *Step 3 — Payment Proof*\n\n"
-            "Payment karne ke baad *Contact Us* par click karke seedha DM mein apna screenshot / proof bhejein.",
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💬 [ Contact Us ]", url=f"https://t.me/{ADMIN_USERNAME}")]
-            ]),
-            parse_mode="Markdown",
-        )
-        return
-
-
-# ================= TEXT INPUT HANDLER =================
-async def text_handler(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    user = update.effective_user
-    user_id = user.id
-    text = (update.message.text or "").strip()
-    state = user_states.get(user_id)
-
-    if state == "WAIT_BINANCE_ID":
-        code = selected_plan.get(user_id, "15")
-        plan = PLANS.get(code, PLANS["15"])
-        user_states[user_id] = "READY_FOR_PROOF"
-
-        try:
-            await context.bot.send_message(
-                chat_id=ADMIN_ID,
-                text=(
-                    "🆕 *New Buyer Binance ID Received*\n"
-                    f"• User: @{user.username or 'N/A'} (`{user_id}`)\n"
-                    f"• Plan: {plan['name']} (50% Advance: {plan['half']})\n"
-                    f"• Binance ID: `{text}`"
-                ),
-                parse_mode="Markdown",
-            )
-        except Exception:
-            pass
-
-        await update.message.reply_text(
-            f"✅ Binance ID `{text}` note kar li gayi hai.\n\n"
-            f"Ab *{plan['half']}* (50% advance) payment karke neeche *[ Done ]* dabayein ya "
-            "*[ Contact Us ]* ke zariye direct DM mein payment screenshot bhejein.",
-            reply_markup=binance_done_keyboard(),
-            parse_mode="Markdown",
-        )
-        return
-
-
 async def on_startup(app) -> None:
     buyers = load_buyers()
     for uid_str, rec in buyers.items():
@@ -507,14 +328,12 @@ async def on_startup(app) -> None:
 def main() -> None:
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(on_startup).build()
 
-    app.add_handler(CommandHandler("startbot", startbot_command))
+    app.add_handler(CommandHandler("start", start_command))
     app.add_handler(CommandHandler("unlock", unlock_command))
     app.add_handler(CommandHandler("lock", lock_command))
     app.add_handler(CommandHandler("setchannel", setchannel_command))
-    app.add_handler(CallbackQueryHandler(callback_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_handler))
 
-    print("TRUE FLOW BOT is running...")
+    print("TRUE FLOW BOT signal engine is running...")
     app.run_polling()
 
 
