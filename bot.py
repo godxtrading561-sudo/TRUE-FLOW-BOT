@@ -12,9 +12,15 @@ from telegram.ext import (
     ContextTypes,
 )
 
-# ================= CONFIG (APNI DETAILS YAHAN BHARO) =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN")
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))  # Apni numeric Telegram ID yahan daalein
+
+# ================= CONFIG (APNI DETAILS SAFE JAGAH SET KAREIN) =================
+def get_admin_id() -> int:
+    raw = (os.getenv("ADMIN_ID") or "0").strip()
+    return int(raw) if raw.isdigit() else 0
+
+
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+ADMIN_ID = get_admin_id()  # GitHub Secrets mein apni numeric ID set karein
 BUYERS_FILE = "approved_buyers.json"
 
 PAIRS = [
@@ -135,7 +141,7 @@ async def render_chart_image(
     filename: str = "chart_preview.png",
 ) -> str:
     """
-    Yahan apni chart image rendering logic connect karein:
+    Yahan apni matplotlib / mplfinance / pandas chart image logic connect karein:
     - box_last_candle=False -> Signal setup screenshot (bina box ke)
     - box_last_candle=True  -> Result screenshot (naya candle append hone ke baad,
                               box sirf candles[-1] par draw karega)
@@ -161,7 +167,6 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
             await asyncio.sleep(5)
             continue
 
-        # Current 1m candle close hone se ~22s pehle pre-alert
         sec_left = seconds_until_next_minute_close()
         if sec_left > 22:
             await asyncio.sleep(sec_left - 22)
@@ -201,11 +206,9 @@ async def run_signal_loop(bot, buyer_id: int) -> None:
             await asyncio.sleep(10)
             continue
 
-        # Current candle close + Next (traded) 1-minute candle expire hone ka wait
         remaining_current = seconds_until_next_minute_close()
         await asyncio.sleep(remaining_current + 60)
 
-        # Next traded candle append karo aur usi nayi candle par box banao
         is_win = random.random() < 0.85
         candles_after = append_next_traded_candle(candles_before, direction, is_win)
         result_img = await render_chart_image(
@@ -326,6 +329,9 @@ async def on_startup(app) -> None:
 
 
 def main() -> None:
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN set nahi hai. GitHub Secrets ya environment variable mein BOT_TOKEN daalein.")
+
     app = ApplicationBuilder().token(BOT_TOKEN).post_init(on_startup).build()
 
     app.add_handler(CommandHandler("start", start_command))
