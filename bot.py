@@ -1,7 +1,8 @@
-import asyncio
+import inspect
 import logging
 import os
 import random
+import time
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
@@ -11,7 +12,6 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 import requests
 from telegram import Bot
-from telegram.error import TelegramError
 
 logging.basicConfig(
     level=logging.INFO,
@@ -23,7 +23,8 @@ logger = logging.getLogger("true_flow_signal_engine")
 # CONFIGURATION
 # ==========================================
 BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-CHAT_ID = int(os.getenv("CHAT_ID", "-1001234567890"))
+CHAT_ID_RAW = os.getenv("CHAT_ID", "-1001234567890")
+CHAT_ID = int(CHAT_ID_RAW) if str(CHAT_ID_RAW).lstrip("-").isdigit() else CHAT_ID_RAW
 
 PAIRS = [
     "USD/BRL OTC",
@@ -43,6 +44,35 @@ SETUP_CHART_PATH = "signal_setup.png"
 RESULT_CHART_PATH = "trade_result.png"
 
 OHLC_API_URL = os.getenv("OHLC_API_URL", "").strip()
+
+
+# ==========================================
+# TELEGRAM SENDER (v20+ async & v13 sync)
+# ==========================================
+def create_bot(token: str) -> Bot:
+    bot = Bot(token=token)
+    init_fn = getattr(bot, "initialize", None)
+    if callable(init_fn):
+        import asyncio
+        res = init_fn()
+        if inspect.isawaitable(res):
+            asyncio.run(res)
+    return bot
+
+
+def send_tg_message(bot: Bot, chat_id, text: str) -> None:
+    res = bot.send_message(chat_id=chat_id, text=text, parse_mode="Markdown")
+    if inspect.isawaitable(res):
+        import asyncio
+        asyncio.run(res)
+
+
+def send_tg_photo(bot: Bot, chat_id, photo_path: str, caption: str) -> None:
+    with open(photo_path, "rb") as f:
+        res = bot.send_photo(chat_id=chat_id, photo=f, caption=caption, parse_mode="Markdown")
+        if inspect.isawaitable(res):
+            import asyncio
+            asyncio.run(res)
 
 
 # ==========================================
@@ -148,7 +178,7 @@ def choose_signal_direction(candles: List[Dict[str, float]]) -> str:
 
 
 # ==========================================
-# CHART RENDERER
+# CHART RENDERER (Box ONLY on candles[-1] after next candle closes)
 # ==========================================
 def render_candle_chart(
     candles: List[Dict[str, float]],
@@ -184,6 +214,7 @@ def render_candle_chart(
         )
         ax.add_patch(rect)
 
+    # Box strictly on the newest traded candle (view[-1] == candles[-1])
     if box_last_candle and len(view) > 0:
         last_idx = len(view) - 1
         last_c = view[last_idx]
@@ -262,14 +293,22 @@ def format_result_message(
 # ==========================================
 # INFINITE SIGNAL LOOP
 # ==========================================
-async def run_signal_loop() -> None:
+def run_signal_loop() -> None:
     while True:
         if not BOT_TOKEN or BOT_TOKEN == "YOUR_BOT_TOKEN_HERE":
             logger.error("BOT_TOKEN missing! Retrying in 10s...")
-            await asyncio.sleep(10)
+            time.sleep(10)
             continue
 
-        bot = Bot(token=BOT_TOKEN)
+        try:
+            bot = create_bot(BOT_TOKEN)
+            send_tg_message(bot, CHAT_ID, "🟢 *TRUE FLOW SIGNAL ENGINE ONLINE*")
+            logger.info("Connected to Telegram and sent startup ping to chat_id=%s", CHAT_ID)
+        except Exception as exc:
+            logger.error("Startup Telegram connection/send failed: %s", exc)
+            time.sleep(8)
+            continue
+
         pair_candles: Dict[str, List[Dict[str, float]]] = {
             p: seed_initial_candles(35, start_price=round(random.uniform(1.05, 5.50), 4))
             for p in PAIRS
@@ -281,17 +320,14 @@ async def run_signal_loop() -> None:
         pair_index = 0
         last_signaled_minute_key: Optional[str] = None
 
-        logger.info("Signal engine started infinitely for chat_id=%s", CHAT_ID)
-
         while True:
             try:
                 now = datetime.now(timezone.utc)
                 minute_key = now.strftime("%Y-%m-%d %H:%M")
                 seconds_to_close = CANDLE_SECONDS - now.second
 
-                # Trigger inside pre-alert window (<= 22s before close), once per minute
                 if seconds_to_close > PRE_ALERT_SECONDS or minute_key == last_signaled_minute_key:
-                    await asyncio.sleep(0.5)
+                    time.sleep(0.5)
                     continue
 
                 last_signaled_minute_key = minute_key
@@ -307,6 +343,7 @@ async def run_signal_loop() -> None:
                 next_minute_ts = now.timestamp() + seconds_to_close
                 entry_time_str = datetime.fromtimestamp(next_minute_ts, tz=timezone.utc).strftime("%H:%M")
 
+                # Signal chart: NO box yet
                 setup_img = render_candle_chart(
                     candles=candles,
                     pair=pair,
@@ -322,23 +359,13 @@ async def run_signal_loop() -> None:
                     risk_pct=risk_pct,
                 )
 
-                with open(setup_img, "rb") as photo_file:
-                    await bot.send_photo(
-                        chat_id=CHAT_ID,
-                        photo=photo_file,
-                        caption=signal_text,
-                        parse_mode="Markdown",
-                    )
-                logger.info(
-                    "Sent signal for %s [%s] entry=%s (seconds_to_close=%ss)",
-                    pair,
-                    direction,
-                    entry_time_str,
-                    seconds_to_close,
-                )
+                send_tg_photo(bot, CHAT_ID, setup_img, signal_text)
+                logger.info("Sent signal for %s [%s] entry=%s", pair, direction, entry_time_str)
 
-                await asyncio.sleep(seconds_to_close + CANDLE_SECONDS)
+                # Wait for current candle close + full next traded candle close
+                time.sleep(seconds_to_close + CANDLE_SECONDS)
 
+                # Append closed next candle and draw box ONLY on candles[-1]
                 traded_candle = append_next_traded_candle(candles, direction=direction)
                 result_text = evaluate_trade_result(direction=direction, traded_candle=traded_candle)
                 is_profit = result_text.startswith("PROFIT")
@@ -368,24 +395,15 @@ async def run_signal_loop() -> None:
                     losses=losses,
                 )
 
-                with open(result_img, "rb") as res_file:
-                    await bot.send_photo(
-                        chat_id=CHAT_ID,
-                        photo=res_file,
-                        caption=result_caption,
-                        parse_mode="Markdown",
-                    )
+                send_tg_photo(bot, CHAT_ID, result_img, result_caption)
                 logger.info("Sent result [%s] for %s", result_text, pair)
 
-                await asyncio.sleep(1.0)
+                time.sleep(1.0)
 
-            except TelegramError as tg_err:
-                logger.error("Telegram API error: %s", tg_err)
-                await asyncio.sleep(5)
             except Exception as exc:
-                logger.exception("Unexpected error in signal loop: %s", exc)
-                await asyncio.sleep(5)
+                logger.exception("Error in signal loop: %s", exc)
+                time.sleep(5)
 
 
 if __name__ == "__main__":
-    asyncio.run(run_signal_loop())
+    run_signal_loop()
