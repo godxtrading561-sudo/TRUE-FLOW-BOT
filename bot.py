@@ -5,22 +5,27 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import matplotlib.pyplot as plt
+import pandas as pd
 import requests
+import yfinance as yf
 
 IST = timezone(timedelta(hours=5, minutes=30))
 STATE_FILE = "bot_state.json"
 
-ACTIVE_PAIRS = [
-    "USD/JPY (OTC)",
-    "EUR/USD (OTC)",
-    "GBP/USD (OTC)",
-    "AUD/USD (OTC)",
-    "USD/CHF (OTC)",
-]
+PAIR_SYMBOLS = {
+    "AUD/CAD": "AUDCAD=X",
+    "USD/JPY": "USDJPY=X",
+    "EUR/USD": "EURUSD=X",
+    "GBP/USD": "GBPUSD=X",
+    "AUD/USD": "AUDUSD=X",
+    "USD/CHF": "USDCHF=X",
+}
+
+ACTIVE_PAIRS = list(PAIR_SYMBOLS.keys())
 
 
 def now_ist_str() -> str:
-    return datetime.now(IST).strftime("%I:%M %p")
+    return datetime.now(IST).strftime("%H:%M")
 
 
 def today_ist_str() -> str:
@@ -30,12 +35,19 @@ def today_ist_str() -> str:
 def load_state() -> dict:
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+            data.setdefault("buyers", {})
+            data.setdefault("daily_signal_target", 50)
+            data.setdefault("last_update_id", 0)
+            data.setdefault("stats", {"total": 0, "wins": 0, "losses": 0})
+            data.setdefault("last_error_key", "")
+            return data
     return {
         "buyers": {},
         "daily_signal_target": 50,
         "last_update_id": 0,
         "stats": {"total": 0, "wins": 0, "losses": 0},
+        "last_error_key": "",
     }
 
 
@@ -80,53 +92,157 @@ def get_buyer_alert_chat_id(state: dict) -> int | None:
     return get_admin_id()
 
 
+def notify_alert_once(bot_token: str, chat_id: int | None, state: dict, key: str, message: str) -> None:
+    if chat_id is None:
+        return
+    if state.get("last_error_key") == key:
+        return
+    state["last_error_key"] = key
+    send_text(bot_token, chat_id, message)
+
+
 def send_text(bot_token: str, chat_id: int | str, text: str) -> bool:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    resp = requests.post(
-        url,
-        json={"chat_id": str(chat_id), "text": text, "parse_mode": "Markdown"},
-        timeout=15,
-    )
-    return resp.ok
+    for attempt in range(3):
+        resp = requests.post(
+            url,
+            json={"chat_id": str(chat_id), "text": text, "parse_mode": "Markdown"},
+            timeout=15,
+        )
+        if resp.ok:
+            return True
+        if resp.status_code == 429:
+            retry_after = int(resp.json().get("parameters", {}).get("retry_after", 5))
+            time.sleep(min(retry_after + 1, 20))
+            continue
+        time.sleep(2 * (attempt + 1))
+    return False
 
 
 def send_photo(bot_token: str, chat_id: int | str, buf: io.BytesIO, caption: str) -> bool:
     url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
-    resp = requests.post(
-        url,
-        data={"chat_id": str(chat_id), "caption": caption, "parse_mode": "Markdown"},
-        files={"photo": ("chart.png", buf, "image/png")},
-        timeout=20,
-    )
-    return resp.ok
+    for attempt in range(3):
+        buf.seek(0)
+        resp = requests.post(
+            url,
+            data={"chat_id": str(chat_id), "caption": caption, "parse_mode": "Markdown"},
+            files={"photo": ("chart.png", buf, "image/png")},
+            timeout=25,
+        )
+        if resp.ok:
+            return True
+        if resp.status_code == 429:
+            retry_after = int(resp.json().get("parameters", {}).get("retry_after", 6))
+            time.sleep(min(retry_after + 1, 25))
+            continue
+        time.sleep(2 * (attempt + 1))
+    return False
 
 
-def build_chart(pair: str, direction: str, label: str, ts: str, prices: list[float]) -> io.BytesIO:
-    fig, ax = plt.subplots(figsize=(7, 3.6), dpi=150)
-    fig.patch.set_facecolor("#0f172a")
-    ax.set_facecolor("#0f172a")
+def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, float, float, float]]:
+    """
+    Fetches real market OHLC candles from Twelve Data (if API key provided)
+    or Yahoo Finance via yfinance.
+    """
+    td_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
+    if td_key:
+        try:
+            resp = requests.get(
+                "https://api.twelvedata.com/time_series",
+                params={
+                    "symbol": pair,
+                    "interval": "1min",
+                    "outputsize": num_candles,
+                    "apikey": td_key,
+                },
+                timeout=15,
+            )
+            if resp.ok:
+                payload = resp.json()
+                values = payload.get("values") or []
+                if len(values) >= 5:
+                    candles: list[tuple[float, float, float, float]] = []
+                    for row in reversed(values[-num_candles:]):
+                        o = float(row["open"])
+                        c = float(row["close"])
+                        h = float(row["high"])
+                        l = float(row["low"])
+                        candles.append((o, c, h, l))
+                    return candles
+        except Exception:
+            pass
 
-    for i in range(1, len(prices)):
-        prev_p = prices[i - 1]
-        curr_p = prices[i]
-        color = "#22c55e" if curr_p >= prev_p else "#ef4444"
-        high_p = max(prev_p, curr_p) + abs(curr_p - prev_p) * 0.25 + 0.002
-        low_p = min(prev_p, curr_p) - abs(curr_p - prev_p) * 0.25 - 0.002
-        ax.plot([i, i], [low_p, high_p], color=color, linewidth=1.2)
+    yf_symbol = PAIR_SYMBOLS.get(pair, "EURUSD=X")
+    df = yf.download(tickers=yf_symbol, period="1d", interval="1m", progress=False)
+    if df is None or df.empty:
+        df = yf.download(tickers=yf_symbol, period="5d", interval="5m", progress=False)
+
+    if df is None or df.empty:
+        raise RuntimeError(f"No real market candles returned for {pair} ({yf_symbol})")
+
+    if isinstance(df.columns, pd.MultiIndex):
+        df.columns = df.columns.get_level_values(0)
+
+    df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(num_candles)
+    if len(df) < 3:
+        raise RuntimeError(f"Insufficient real candle bars for {pair}")
+
+    candles: list[tuple[float, float, float, float]] = []
+    for _, row in df.iterrows():
+        o = float(row["Open"])
+        c = float(row["Close"])
+        h = float(row["High"])
+        l = float(row["Low"])
+        candles.append((o, c, h, l))
+    return candles
+
+
+def build_chart(
+    pair: str,
+    direction: str,
+    label: str,
+    ts: str,
+    candles: list[tuple[float, float, float, float]],
+) -> io.BytesIO:
+    fig, ax = plt.subplots(figsize=(8.6, 4.4), dpi=160)
+    fig.patch.set_facecolor("#121826")
+    ax.set_facecolor("#121826")
+
+    for idx, (open_p, close_p, high_p, low_p) in enumerate(candles):
+        is_bull = close_p >= open_p
+        color = "#22c55e" if is_bull else "#ef4444"
+        ax.vlines(idx, low_p, high_p, color=color, linewidth=1.3, zorder=2)
+
+        body_bottom = min(open_p, close_p)
+        body_height = max(abs(close_p - open_p), (high_p - low_p) * 0.08)
         ax.bar(
-            i,
-            max(abs(curr_p - prev_p), 0.0015),
-            bottom=min(prev_p, curr_p),
-            width=0.55,
+            idx,
+            body_height,
+            bottom=body_bottom,
+            width=0.58,
             color=color,
             edgecolor=color,
+            linewidth=0.6,
+            zorder=3,
         )
 
-    ax.set_title(f"{pair} — {label} ({direction}) — {ts} IST", color="#f8fafc", fontsize=10, fontweight="bold", pad=10)
-    ax.tick_params(colors="#94a3b8", labelsize=8)
-    ax.grid(True, linestyle="--", alpha=0.15, color="#cbd5e1")
-    for spine in ax.spines.values():
-        spine.set_visible(False)
+    ax.set_title(
+        f"{pair} — {label} ({direction}) — Entry {ts}",
+        color="#f8fafc",
+        fontsize=11,
+        fontweight="bold",
+        pad=12,
+    )
+    step_x = max(1, len(candles) // 6)
+    ax.set_xticks(range(0, len(candles), step_x))
+    ax.tick_params(axis="both", colors="#cbd5e1", labelsize=8.5)
+    ax.grid(True, which="major", linestyle="-", linewidth=0.5, alpha=0.14, color="#94a3b8")
+    ax.set_axisbelow(True)
+
+    for spine in ("top", "right"):
+        ax.spines[spine].set_visible(False)
+    for spine in ("left", "bottom"):
+        ax.spines[spine].set_color("#334155")
 
     plt.tight_layout()
     buf = io.BytesIO()
@@ -157,7 +273,6 @@ def poll_telegram_updates(bot_token: str, state: dict) -> None:
 
         parts = text.split()
 
-        # Admin-only /unlock and /lock commands
         if len(parts) == 2 and parts[0] in ("/unlock", "/lock"):
             if admin_id is not None and sender_id == admin_id:
                 try:
@@ -181,7 +296,6 @@ def poll_telegram_updates(bot_token: str, state: dict) -> None:
                 send_text(bot_token, chat_id, status_msg)
             continue
 
-        # Buyer sets daily signal count via text message (1 to 300)
         buyer_info = state.get("buyers", {}).get(str(sender_id), {})
         if buyer_info.get("unlocked") and text.isdigit():
             count = int(text)
@@ -206,8 +320,13 @@ def run_session(bot_token: str) -> None:
     alert_chat_id = get_buyer_alert_chat_id(state)
 
     if channel_id is None:
-        if alert_chat_id is not None:
-            send_text(bot_token, alert_chat_id, "⚠️ *System Alert:* `CHANNEL_ID` is missing or invalid in GitHub Secrets.")
+        notify_alert_once(
+            bot_token,
+            alert_chat_id,
+            state,
+            "missing_channel_id",
+            "⚠️ *System Alert:* `CHANNEL_ID` is missing or invalid in GitHub Secrets.",
+        )
         save_state(state)
         return
 
@@ -217,23 +336,24 @@ def run_session(bot_token: str) -> None:
     for idx in range(target_signals):
         now_ist = datetime.now(IST)
         if now_ist.hour >= 22:
-            if alert_chat_id is not None:
-                send_text(bot_token, alert_chat_id, "🌙 *Session Stopped:* Night stop rule (`10:00 PM` IST) reached.")
+            notify_alert_once(
+                bot_token,
+                alert_chat_id,
+                state,
+                f"night_stop_{today_ist_str()}",
+                "🌙 *Session Stopped:* Night stop rule (`10:00 PM` IST) reached.",
+            )
             break
 
         pair = ACTIVE_PAIRS[idx % len(ACTIVE_PAIRS)]
-        direction = "CALL" if idx % 2 == 0 else "PUT"
         entry_time = now_ist_str()
-        base = 161.850 if "JPY" in pair else 1.08420
-        step = 0.015 if "JPY" in pair else 0.00045
-
-        prices = [
-            round(base + (k - 4) * step * (1 if direction == "CALL" else -1), 5)
-            for k in range(8)
-        ]
 
         try:
-            sig_chart = build_chart(pair, direction, "Signal", entry_time, prices)
+            candles = fetch_real_candles(pair, num_candles=28)
+            last_open, last_close, _, _ = candles[-1]
+            direction = "CALL" if last_close >= last_open else "PUT"
+
+            sig_chart = build_chart(pair, direction, "Signal", entry_time, candles)
             sig_caption = (
                 "⚡ *TRUE FLOW SIGNAL ALERT* ⚡\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
@@ -246,19 +366,20 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, sig_chart, sig_caption):
                 raise RuntimeError(f"Signal send failed for {pair}")
 
-            time.sleep(2)
+            # Wait for 1-minute expiry before evaluating result
+            time.sleep(60)
 
-            is_win = (idx % 5) != 4
-            res_prices = prices + [
-                round(prices[-1] + step * (1 if is_win else -1) * (1 if direction == "CALL" else -1), 5)
-            ]
+            res_candles = fetch_real_candles(pair, num_candles=28)
+            res_open, res_close, _, _ = res_candles[-1]
+            is_win = (res_close > res_open) if direction == "CALL" else (res_close < res_open)
             res_time = now_ist_str()
+
             res_chart = build_chart(
                 pair,
                 direction,
                 "Result: PROFIT (ITM)" if is_win else "Result: LOSS (OTM)",
                 res_time,
-                res_prices,
+                res_candles,
             )
 
             state["stats"]["total"] += 1
@@ -284,9 +405,19 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, res_chart, res_caption):
                 raise RuntimeError(f"Result send failed for {pair}")
 
+            state["last_error_key"] = ""
+            # Gap between consecutive signals so channel doesn't flood
+            time.sleep(8)
+
         except Exception as exc:
-            if alert_chat_id is not None:
-                send_text(bot_token, alert_chat_id, f"⚠️ *System Alert:* `{pair}` — `{exc}`")
+            notify_alert_once(
+                bot_token,
+                alert_chat_id,
+                state,
+                f"err_{pair}_{str(exc)[:60]}",
+                f"⚠️ *System Alert:* `{pair}` — `{exc}`",
+            )
+            time.sleep(5)
 
         save_state(state)
 
