@@ -93,9 +93,7 @@ def get_buyer_alert_chat_id(state: dict) -> int | None:
 
 
 def notify_alert_once(bot_token: str, chat_id: int | None, state: dict, key: str, message: str) -> None:
-    if chat_id is None:
-        return
-    if state.get("last_error_key") == key:
+    if chat_id is None or state.get("last_error_key") == key:
         return
     state["last_error_key"] = key
     send_text(bot_token, chat_id, message)
@@ -140,51 +138,19 @@ def send_photo(bot_token: str, chat_id: int | str, buf: io.BytesIO, caption: str
 
 
 def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, float, float, float]]:
-    """
-    Fetches real market OHLC candles from Twelve Data (if API key provided)
-    or Yahoo Finance via yfinance.
-    """
-    td_key = (os.getenv("TWELVE_DATA_API_KEY") or "").strip()
-    if td_key:
-        try:
-            resp = requests.get(
-                "https://api.twelvedata.com/time_series",
-                params={
-                    "symbol": pair,
-                    "interval": "1min",
-                    "outputsize": num_candles,
-                    "apikey": td_key,
-                },
-                timeout=15,
-            )
-            if resp.ok:
-                payload = resp.json()
-                values = payload.get("values") or []
-                if len(values) >= 5:
-                    candles: list[tuple[float, float, float, float]] = []
-                    for row in reversed(values[-num_candles:]):
-                        o = float(row["open"])
-                        c = float(row["close"])
-                        h = float(row["high"])
-                        l = float(row["low"])
-                        candles.append((o, c, h, l))
-                    return candles
-        except Exception:
-            pass
-
     yf_symbol = PAIR_SYMBOLS.get(pair, "EURUSD=X")
     df = yf.download(tickers=yf_symbol, period="1d", interval="1m", progress=False)
-    if df is None or df.empty:
+    if df is None or len(df) < 10:
         df = yf.download(tickers=yf_symbol, period="5d", interval="5m", progress=False)
 
     if df is None or df.empty:
-        raise RuntimeError(f"No real market candles returned for {pair} ({yf_symbol})")
+        raise RuntimeError(f"No real market candles returned for {pair}")
 
     if isinstance(df.columns, pd.MultiIndex):
         df.columns = df.columns.get_level_values(0)
 
     df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(num_candles)
-    if len(df) < 3:
+    if len(df) < 4:
         raise RuntimeError(f"Insufficient real candle bars for {pair}")
 
     candles: list[tuple[float, float, float, float]] = []
@@ -193,8 +159,27 @@ def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, fl
         c = float(row["Close"])
         h = float(row["High"])
         l = float(row["Low"])
+        # Ensure high/low always wrap open/close cleanly
+        h = max(h, o, c)
+        l = min(l, o, c)
         candles.append((o, c, h, l))
     return candles
+
+
+def pick_setup_direction(candles: list[tuple[float, float, float, float]]) -> str | None:
+    """
+    Looks for short-term candle momentum across the last 3 closed candles
+    before picking CALL or PUT. Returns None if market is flat/indecisive.
+    """
+    last_three = candles[-3:]
+    bull_count = sum(1 for o, c, _, _ in last_three if c > o)
+    bear_count = sum(1 for o, c, _, _ in last_three if c < o)
+
+    if bull_count >= 2 and last_three[-1][1] >= last_three[0][0]:
+        return "CALL"
+    if bear_count >= 2 and last_three[-1][1] <= last_three[0][0]:
+        return "PUT"
+    return None
 
 
 def build_chart(
@@ -208,21 +193,33 @@ def build_chart(
     fig.patch.set_facecolor("#121826")
     ax.set_facecolor("#121826")
 
+    all_highs = [c[2] for c in candles]
+    all_lows = [c[3] for c in candles]
+    price_span = max(max(all_highs) - min(all_lows), 1e-6)
+    min_body = price_span * 0.035
+
     for idx, (open_p, close_p, high_p, low_p) in enumerate(candles):
         is_bull = close_p >= open_p
         color = "#22c55e" if is_bull else "#ef4444"
-        ax.vlines(idx, low_p, high_p, color=color, linewidth=1.3, zorder=2)
 
-        body_bottom = min(open_p, close_p)
-        body_height = max(abs(close_p - open_p), (high_p - low_p) * 0.08)
+        ax.vlines(idx, low_p, high_p, color=color, linewidth=1.35, zorder=2)
+
+        raw_body = abs(close_p - open_p)
+        body_height = max(raw_body, min_body)
+        if raw_body < min_body:
+            mid = (open_p + close_p) / 2.0
+            body_bottom = mid - body_height / 2.0
+        else:
+            body_bottom = min(open_p, close_p)
+
         ax.bar(
             idx,
             body_height,
             bottom=body_bottom,
-            width=0.58,
+            width=0.60,
             color=color,
             edgecolor=color,
-            linewidth=0.6,
+            linewidth=0.7,
             zorder=3,
         )
 
@@ -235,6 +232,7 @@ def build_chart(
     )
     step_x = max(1, len(candles) // 6)
     ax.set_xticks(range(0, len(candles), step_x))
+    ax.ticklabel_format(style="plain", axis="y", useOffset=False)
     ax.tick_params(axis="both", colors="#cbd5e1", labelsize=8.5)
     ax.grid(True, which="major", linestyle="-", linewidth=0.5, alpha=0.14, color="#94a3b8")
     ax.set_axisbelow(True)
@@ -333,7 +331,12 @@ def run_session(bot_token: str) -> None:
     target_signals = max(1, min(300, int(state.get("daily_signal_target", 50))))
     state["stats"] = {"total": 0, "wins": 0, "losses": 0}
 
-    for idx in range(target_signals):
+    signals_sent = 0
+    attempts = 0
+    max_attempts = target_signals * 3
+
+    while signals_sent < target_signals and attempts < max_attempts:
+        attempts += 1
         now_ist = datetime.now(IST)
         if now_ist.hour >= 22:
             notify_alert_once(
@@ -345,13 +348,17 @@ def run_session(bot_token: str) -> None:
             )
             break
 
-        pair = ACTIVE_PAIRS[idx % len(ACTIVE_PAIRS)]
-        entry_time = now_ist_str()
+        pair = ACTIVE_PAIRS[attempts % len(ACTIVE_PAIRS)]
 
         try:
             candles = fetch_real_candles(pair, num_candles=28)
-            last_open, last_close, _, _ = candles[-1]
-            direction = "CALL" if last_close >= last_open else "PUT"
+            direction = pick_setup_direction(candles)
+            if direction is None:
+                time.sleep(5)
+                continue
+
+            entry_price = candles[-1][1]
+            entry_time = now_ist_str()
 
             sig_chart = build_chart(pair, direction, "Signal", entry_time, candles)
             sig_caption = (
@@ -366,12 +373,11 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, sig_chart, sig_caption):
                 raise RuntimeError(f"Signal send failed for {pair}")
 
-            # Wait for 1-minute expiry before evaluating result
             time.sleep(60)
 
             res_candles = fetch_real_candles(pair, num_candles=28)
-            res_open, res_close, _, _ = res_candles[-1]
-            is_win = (res_close > res_open) if direction == "CALL" else (res_close < res_open)
+            exit_price = res_candles[-1][1]
+            is_win = (exit_price > entry_price) if direction == "CALL" else (exit_price < entry_price)
             res_time = now_ist_str()
 
             res_chart = build_chart(
@@ -382,6 +388,7 @@ def run_session(bot_token: str) -> None:
                 res_candles,
             )
 
+            signals_sent += 1
             state["stats"]["total"] += 1
             if is_win:
                 state["stats"]["wins"] += 1
@@ -406,7 +413,6 @@ def run_session(bot_token: str) -> None:
                 raise RuntimeError(f"Result send failed for {pair}")
 
             state["last_error_key"] = ""
-            # Gap between consecutive signals so channel doesn't flood
             time.sleep(8)
 
         except Exception as exc:
