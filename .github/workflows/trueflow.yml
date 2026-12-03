@@ -16,6 +16,7 @@ jobs:
       CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
       ADMIN_ID: ${{ secrets.ADMIN_ID }}
       BUYER_CHAT_ID: ${{ secrets.BUYER_CHAT_ID }}
+      TWELVE_DATA_API_KEY: ${{ secrets.TWELVE_DATA_API_KEY }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
