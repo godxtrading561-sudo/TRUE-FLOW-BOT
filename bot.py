@@ -4,6 +4,7 @@ import logging
 import os
 import random
 import signal
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from telegram.error import TimedOut
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -457,6 +459,9 @@ async def run_safe_loop(bot: Bot) -> None:
             continue
         except asyncio.CancelledError:
             break
+        except TimedOut as exc:
+            logger.warning("Network timeout in loop: %s", exc)
+            await asyncio.sleep(10)
         except Exception as exc:
             logger.error("Runtime loop error: %s", exc)
             state = load_state()
@@ -483,21 +488,47 @@ async def post_shutdown(application: Application) -> None:
             pass
 
 
-def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError("Missing BOT_TOKEN")
-
-    app = (
+def build_app() -> Application:
+    return (
         Application.builder()
         .token(BOT_TOKEN)
+        .connect_timeout(30.0)
+        .read_timeout(30.0)
+        .write_timeout(30.0)
+        .get_updates_connect_timeout(30.0)
+        .get_updates_read_timeout(30.0)
         .post_init(post_init)
         .post_shutdown(post_shutdown)
         .build()
     )
-    app.add_handler(CommandHandler("start", start_cmd))
-    app.add_handler(CallbackQueryHandler(callback_cmd))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_cmd))
-    app.run_polling(drop_pending_updates=True)
+
+
+def main() -> None:
+    if not BOT_TOKEN:
+        raise RuntimeError("Missing BOT_TOKEN")
+
+    while True:
+        try:
+            app = build_app()
+
+            loop = asyncio.get_event_loop()
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                try:
+                    loop.add_signal_handler(sig, lambda: asyncio.create_task(app.stop()))
+                except NotImplementedError:
+                    pass
+
+            app.add_handler(CommandHandler("start", start_cmd))
+            app.add_handler(CallbackQueryHandler(callback_cmd))
+            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_cmd))
+            app.run_polling(drop_pending_updates=True)
+            break
+        except TimedOut as exc:
+            logger.warning("Startup/polling timeout, retrying in 10s: %s", exc)
+            time.sleep(10)
+        except Exception as exc:
+            logger.error("Runtime error, retrying in 15s: %s", exc)
+            time.sleep(15)
 
 
 if __name__ == "__main__":
