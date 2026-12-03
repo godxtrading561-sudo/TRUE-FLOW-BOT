@@ -1,4 +1,2 @@
-matplotlib
-requests
-yfinance
-pandas
+python-telegram-bot>=21.0
+tzdata>=2024.1
