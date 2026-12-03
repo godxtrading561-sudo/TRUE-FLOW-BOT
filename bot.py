@@ -487,16 +487,17 @@ def run_session(bot_token: str) -> None:
     total = state["stats"]["total"]
     wins = state["stats"]["wins"]
     losses = state["stats"]["losses"]
-    acc = (wins / total) * 100.0 if total else 0.0
-    summary = (
-        "📈 *PERFORMANCE SUMMARY*\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 Total Signals : *{total}*\n"
-        f"✅ Wins          : *{wins}*\n"
-        f"❌ Losses        : *{losses}*\n"
-        f"🎯 Win Rate      : *{acc:.2f}%*"
-    )
-    send_text(bot_token, channel_id, summary)
+    if total > 0:
+        acc = (wins / total) * 100.0
+        summary = (
+            "📈 *PERFORMANCE SUMMARY*\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            f"📊 Total Signals : *{total}*\n"
+            f"✅ Wins          : *{wins}*\n"
+            f"❌ Losses        : *{losses}*\n"
+            f"🎯 Win Rate      : *{acc:.2f}%*"
+        )
+        send_text(bot_token, channel_id, summary)
     save_state(state)
 
 
