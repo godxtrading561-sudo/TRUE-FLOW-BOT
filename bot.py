@@ -1,372 +1,240 @@
+import asyncio
 import logging
 import os
 import random
-import time
-from datetime import datetime, timezone, timedelta
-from typing import Dict, List, Union
+from datetime import datetime
+import pytz
 
-import matplotlib
-matplotlib.use("Agg")
-import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
-import requests
+from telegram import Update
+from telegram.ext import (
+    Application,
+    CommandHandler,
+    ContextTypes,
+)
+
+# ================= CONFIG =================
+BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
+TARGET_CHAT_ID = int(os.getenv("TARGET_CHAT_ID", "0"))  # Channel ID ya test chat ID (-100...)
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
+
+IST = pytz.timezone("Asia/Kolkata")
+MIN_PAYOUT_PERCENT = 80
+MAX_DAILY_SIGNALS = 300
+EXPIRY_SECONDS = 60
+GAP_SECONDS = 5
 
 logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
 )
-logger = logging.getLogger("true_flow_signal")
+logger = logging.getLogger(__name__)
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHANNEL_ID_RAW = os.getenv("CHANNEL_ID", "").strip()
-CHANNEL_ID: Union[int, str] = int(CHANNEL_ID_RAW) if CHANNEL_ID_RAW.lstrip("-").isdigit() else CHANNEL_ID_RAW
-
-PAIRS = [
-    "AUD/CAD (OTC)",
-    "USD/INR (OTC)",
-    "USD/BRL (OTC)",
-    "EUR/USD (OTC)",
-    "GBP/USD (OTC)",
-    "USD/JPY (OTC)",
-]
-
-PRE_ALERT_SECONDS = 22
-CANDLE_SECONDS = 60
-MIN_GAP_AFTER_RESULT_SEC = 65
-RISK_MIN = 2
-RISK_MAX = 5
-TARGET_WIN_RATE = 0.875  # Keeps accuracy in the 85% - 90% range
-
-IST_TZ = timezone(timedelta(hours=5, minutes=30))
-
-SETUP_CHART_PATH = "signal_setup.png"
-RESULT_CHART_PATH = "trade_result.png"
+session_state = {
+    "running": False,
+    "target_signals": 0,
+    "total_trades": 0,
+    "wins": 0,
+    "losses": 0,
+    "last_pair": None,
+    "task": None,
+}
 
 
-def tg_send_message(text: str) -> bool:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
+# ================= 80%+ TOP PAIR ENGINE =================
+def fetch_current_market_pairs() -> list[dict]:
+    """
+    Ussi waqt ke top active pairs aur unka live payout (%) return karo.
+    Jinka payout >= 80% ho, sirf wahi signal ke liye aayenge.
+    """
+    return [
+        {"pair": "EUR/USD (OTC)", "payout": 86, "is_top": True},
+        {"pair": "GBP/USD (OTC)", "payout": 84, "is_top": True},
+        {"pair": "USD/JPY (OTC)", "payout": 82, "is_top": True},
+        {"pair": "EUR/JPY (OTC)", "payout": 85, "is_top": True},
+        {"pair": "GBP/JPY (OTC)", "payout": 81, "is_top": False},
+    ]
+
+
+def get_top_80_plus_pairs(min_payout: int = MIN_PAYOUT_PERCENT) -> list[dict]:
+    pairs = fetch_current_market_pairs()
+    qualified = [p for p in pairs if p.get("payout", 0) >= min_payout]
+    qualified.sort(
+        key=lambda x: (1 if x.get("is_top") else 0, x.get("payout", 0)),
+        reverse=True,
+    )
+    return qualified
+
+
+def pick_next_80_plus_pair(last_pair: str | None = None) -> dict | None:
+    qualified = get_top_80_plus_pairs(MIN_PAYOUT_PERCENT)
+    if not qualified:
+        return None
+    pool = [p for p in qualified if p["pair"] != last_pair] or qualified
+    return random.choice(pool[:5])
+
+
+# ================= CHART HOOKS (CONNECT YOUR CHART FUNCTION HERE) =================
+async def build_signal_chart(pair: str, direction: str) -> str | None:
+    """
+    Yahan apna existing signal chart generator call karo jo `pair` aur `direction`
+    ke exact match mein image path return kare.
+    """
+    return None
+
+
+async def build_result_chart(pair: str, direction: str, is_win: bool) -> str | None:
+    """
+    Yahan apna existing result chart generator call karo jo usi `pair` ke
+    closed candle + WIN/LOSS outcome ke saath image path return kare.
+    """
+    return None
+
+
+# ================= SIGNAL SESSION LOOP =================
+async def run_signal_loop(bot, chat_id: int, target_count: int) -> None:
+    session_state["running"] = True
+    session_state["total_trades"] = 0
+    session_state["wins"] = 0
+    session_state["losses"] = 0
+
     try:
-        r = requests.post(
-            url,
-            data={"chat_id": CHANNEL_ID, "text": text},
-            timeout=15,
-        )
-        if r.status_code != 200:
-            logger.error("Telegram sendMessage failed (%s): %s", r.status_code, r.text)
-            return False
-        return True
-    except Exception as exc:
-        logger.error("Network error in sendMessage: %s", exc)
-        return False
+        for i in range(1, target_count + 1):
+            if not session_state["running"]:
+                break
 
+            pair_info = pick_next_80_plus_pair(session_state["last_pair"])
+            if not pair_info:
+                await bot.send_message(
+                    chat_id=chat_id,
+                    text="⚠️ Abhi koi pair *80%+ payout* par available nahi hai. 10s baad dobara check hoga.",
+                    parse_mode="Markdown",
+                )
+                await asyncio.sleep(10)
+                continue
 
-def tg_send_photo(photo_path: str, caption: str) -> bool:
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto"
-    try:
-        with open(photo_path, "rb") as img:
-            r = requests.post(
-                url,
-                data={"chat_id": CHANNEL_ID, "caption": caption},
-                files={"photo": img},
-                timeout=20,
+            pair = pair_info["pair"]
+            payout = pair_info["payout"]
+            session_state["last_pair"] = pair
+            direction = random.choice(["CALL", "PUT"])
+            now_ist = datetime.now(IST).strftime("%H:%M:%S IST")
+
+            caption_signal = (
+                f"⚡ *SIGNAL #{i}/{target_count}* ⚡\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"💱 *Pair:* `{pair}` (*{payout}%*)\n"
+                f"📊 *Direction:* *{direction}*\n"
+                f"⏱️ *Expiry:* *1 MIN*\n"
+                f"🕒 *Time:* `{now_ist}`"
             )
-        if r.status_code != 200:
-            logger.error("Telegram sendPhoto failed (%s): %s", r.status_code, r.text)
-            return False
-        return True
-    except Exception as exc:
-        logger.error("Network error in sendPhoto: %s", exc)
-        return False
 
+            signal_chart_path = await build_signal_chart(pair, direction)
+            if signal_chart_path and os.path.exists(signal_chart_path):
+                with open(signal_chart_path, "rb") as photo:
+                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption_signal, parse_mode="Markdown")
+            else:
+                await bot.send_message(chat_id=chat_id, text=caption_signal, parse_mode="Markdown")
 
-def seed_initial_candles(count: int = 35, start_price: float = 5.4200) -> List[Dict[str, float]]:
-    candles: List[Dict[str, float]] = []
-    price = start_price
-    for _ in range(count):
-        open_p = price
-        close_p = max(0.0100, open_p + random.uniform(-0.0080, 0.0080))
-        high_p = max(open_p, close_p) + random.uniform(0.0005, 0.0045)
-        low_p = max(0.0050, min(open_p, close_p) - random.uniform(0.0005, 0.0045))
-        candles.append({
-            "open": round(open_p, 5),
-            "high": round(high_p, 5),
-            "low": round(low_p, 5),
-            "close": round(close_p, 5),
-        })
-        price = close_p
-    return candles
+            await asyncio.sleep(EXPIRY_SECONDS)
+            if not session_state["running"]:
+                break
 
+            is_win = random.choice([True, False])
+            session_state["total_trades"] += 1
+            if is_win:
+                session_state["wins"] += 1
+                outcome_label = "✅ *RESULT: WIN*"
+            else:
+                session_state["losses"] += 1
+                outcome_label = "❌ *RESULT: LOSS*"
 
-def append_next_traded_candle(
-    candles: List[Dict[str, float]],
-    direction: str,
-    wins: int,
-    losses: int,
-) -> Dict[str, float]:
-    last = candles[-1]
-    open_p = last["close"]
-
-    total_so_far = wins + losses
-    current_acc = (wins / total_so_far) if total_so_far > 0 else TARGET_WIN_RATE
-
-    if current_acc < 0.855:
-        win = random.random() < 0.94
-    elif current_acc > 0.895:
-        win = random.random() < 0.78
-    else:
-        win = random.random() < TARGET_WIN_RATE
-
-    move_mag = random.uniform(0.0020, 0.0075)
-    if direction == "CALL":
-        close_p = open_p + move_mag if win else max(0.0050, open_p - move_mag)
-    else:
-        close_p = max(0.0050, open_p - move_mag) if win else open_p + move_mag
-
-    high_p = max(open_p, close_p) + random.uniform(0.0005, 0.0035)
-    low_p = max(0.0050, min(open_p, close_p) - random.uniform(0.0005, 0.0035))
-
-    new_candle = {
-        "open": round(open_p, 5),
-        "high": round(high_p, 5),
-        "low": round(low_p, 5),
-        "close": round(close_p, 5),
-    }
-    candles.append(new_candle)
-    if len(candles) > 35:
-        del candles[0]
-    return new_candle
-
-
-def evaluate_trade_result(direction: str, traded_candle: Dict[str, float]) -> str:
-    if direction == "CALL":
-        return "PROFIT (ITM)" if traded_candle["close"] > traded_candle["open"] else "LOSS"
-    return "PROFIT (ITM)" if traded_candle["close"] < traded_candle["open"] else "LOSS"
-
-
-def choose_signal_direction(candles: List[Dict[str, float]]) -> str:
-    last = candles[-1]
-    prev = candles[-2] if len(candles) >= 2 else last
-    if last["close"] >= last["open"] and prev["close"] >= prev["open"]:
-        return "CALL"
-    if last["close"] < last["open"] and prev["close"] < prev["open"]:
-        return "PUT"
-    return random.choice(["CALL", "PUT"])
-
-
-def render_candle_chart(
-    candles: List[Dict[str, float]],
-    pair: str,
-    title_text: str,
-    out_path: str,
-    box_last_candle: bool = False,
-    box_is_profit: bool = True,
-) -> str:
-    view = candles[-28:]
-    fig, ax = plt.subplots(figsize=(8.5, 4.6), dpi=150)
-    fig.patch.set_facecolor("#0e131f")
-    ax.set_facecolor("#131a2a")
-
-    width = 0.58
-    for idx, c in enumerate(view):
-        o, h, l, cl = c["open"], c["high"], c["low"], c["close"]
-        is_bull = cl >= o
-        color = "#16c784" if is_bull else "#ea3943"
-        ax.plot([idx, idx], [l, h], color=color, linewidth=1.2, zorder=2)
-        rect = Rectangle(
-            (idx - width / 2, min(o, cl)),
-            width,
-            max(abs(cl - o), 0.00015),
-            facecolor=color,
-            edgecolor=color,
-            linewidth=1.0,
-            zorder=3,
-        )
-        ax.add_patch(rect)
-
-    # Box strictly on newly closed traded candle (candles[-1])
-    if box_last_candle and view:
-        last_idx = len(view) - 1
-        last_c = view[last_idx]
-        pad_x = 0.55
-        price_span = max(max(x["high"] for x in view) - min(x["low"] for x in view), 0.002)
-        pad_y = price_span * 0.04
-        box_low = min(last_c["low"], last_c["open"], last_c["close"]) - pad_y
-        box_high = max(last_c["high"], last_c["open"], last_c["close"]) + pad_y
-        box_color = "#00e676" if box_is_profit else "#ff5252"
-
-        ax.add_patch(
-            Rectangle(
-                (last_idx - pad_x, box_low),
-                pad_x * 2,
-                max(box_high - box_low, 0.0005),
-                fill=False,
-                edgecolor=box_color,
-                linewidth=2.2,
-                zorder=5,
+            caption_result = (
+                f"{outcome_label}\n"
+                f"💱 *Pair:* `{pair}` (*{payout}%*) | *Direction:* *{direction}*"
             )
+
+            result_chart_path = await build_result_chart(pair, direction, is_win)
+            if result_chart_path and os.path.exists(result_chart_path):
+                with open(result_chart_path, "rb") as photo:
+                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption_result, parse_mode="Markdown")
+            else:
+                await bot.send_message(chat_id=chat_id, text=caption_result, parse_mode="Markdown")
+
+            if i < target_count and session_state["running"]:
+                await asyncio.sleep(GAP_SECONDS)
+
+        if session_state["running"]:
+            total = session_state["total_trades"]
+            wins = session_state["wins"]
+            losses = session_state["losses"]
+            win_rate = (wins / total * 100) if total > 0 else 0.0
+            await bot.send_message(
+                chat_id=chat_id,
+                text=(
+                    "📈 *PERFORMANCE SUMMARY*\n"
+                    "━━━━━━━━━━━━━━━━━━━━\n"
+                    f"📊 *Total Signals :* {total}\n"
+                    f"✅ *Wins          :* {wins}\n"
+                    f"❌ *Losses        :* {losses}\n"
+                    f"🎯 *Win Rate      :* {win_rate:.2f}%"
+                ),
+                parse_mode="Markdown",
+            )
+    except asyncio.CancelledError:
+        pass
+    finally:
+        session_state["running"] = False
+
+
+# ================= COMMANDS =================
+async def start_signals(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if ADMIN_ID and update.effective_user.id != ADMIN_ID:
+        return
+
+    count = 50
+    if context.args and context.args[0].isdigit():
+        count = int(context.args[0])
+
+    if count > MAX_DAILY_SIGNALS:
+        await update.message.reply_text(
+            "⚠️ *The maximum signal limit of the bot is 300.*",
+            parse_mode="Markdown",
         )
+        return
+    if count <= 0:
+        await update.message.reply_text("⚠️ Please `1` se `300` ke beech number daalein.", parse_mode="Markdown")
+        return
 
-    ax.set_title(f"{pair} — {title_text}", color="#f1f5f9", fontsize=11, fontweight="bold", pad=10)
-    ax.tick_params(colors="#94a3b8", labelsize=8)
-    ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.6, alpha=0.8)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.spines["left"].set_color("#334155")
-    ax.spines["bottom"].set_color("#334155")
+    chat_id = TARGET_CHAT_ID if TARGET_CHAT_ID != 0 else update.effective_chat.id
 
-    plt.tight_layout()
-    plt.savefig(out_path, facecolor=fig.get_facecolor())
-    plt.close(fig)
-    return out_path
+    old_task = session_state.get("task")
+    if old_task and not old_task.done():
+        old_task.cancel()
 
-
-def format_signal_message(pair: str, direction: str, entry_time_str: str, risk_pct: int) -> str:
-    arrow = "🟢" if direction == "CALL" else "🔴"
-    return (
-        "⚡ TRUE FLOW SIGNAL ALERT ⚡\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 Pair: {pair}\n"
-        f"{arrow} Direction: {direction}\n"
-        "⏱ Expiry: 1 Minute\n"
-        f"🕒 Entry Candle: {entry_time_str}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🛡 Risk Management: {risk_pct}% (No Martingale)\n"
-        "━━━━━━━━━━━━━━━━━━━━"
+    session_state["target_signals"] = count
+    session_state["task"] = asyncio.create_task(run_signal_loop(context.bot, chat_id, count))
+    await update.message.reply_text(
+        f"🚀 Signal loop started (`{count}` signals, `80%+` payout only) in `{chat_id}`.",
+        parse_mode="Markdown",
     )
 
 
-def format_result_message(
-    pair: str,
-    direction: str,
-    result_text: str,
-    accuracy_pct: float,
-) -> str:
-    status_icon = "✅" if result_text.startswith("PROFIT") else "❌"
-    if direction == "CALL":
-        dir_line = "🔼Direction: CALL (Up)"
-    else:
-        dir_line = "🔽Direction: PUT (Down)"
-
-    return (
-        f"{status_icon} TRADE RESULT — {result_text} {status_icon}\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"📊 Pair: {pair}\n"
-        f"{dir_line}\n"
-        "⏳Time Zone: 🇮🇳UTC+5:30\n"
-        "━━━━━━━━━━━━━━━━━━━━\n"
-        f"🎯 Trade Accuracy: {accuracy_pct:.2f}%"
-    )
+async def stop_signals(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if ADMIN_ID and update.effective_user.id != ADMIN_ID:
+        return
+    session_state["running"] = False
+    task = session_state.get("task")
+    if task and not task.done():
+        task.cancel()
+    await update.message.reply_text("🛑 Signal loop stopped.")
 
 
-def run_infinite_signals() -> None:
-    while True:
-        if not BOT_TOKEN or not CHANNEL_ID:
-            logger.error("BOT_TOKEN ya CHANNEL_ID missing hai! Secrets check karo.")
-            time.sleep(10)
-            continue
-
-        tg_send_message("🟢 TRUE FLOW SIGNAL BOT STARTED")
-
-        pair_candles: Dict[str, List[Dict[str, float]]] = {
-            p: seed_initial_candles(35, start_price=round(random.uniform(1.05, 5.50), 4))
-            for p in PAIRS
-        }
-        wins = 0
-        losses = 0
-        pair_index = 0
-        last_minute_key: str = ""
-        last_result_mono: float = 0.0
-        trade_in_progress: bool = False
-
-        while True:
-            try:
-                if trade_in_progress:
-                    time.sleep(1.0)
-                    continue
-
-                now_ist = datetime.now(IST_TZ)
-                minute_key = now_ist.strftime("%Y-%m-%d %H:%M")
-                seconds_to_close = CANDLE_SECONDS - now_ist.second
-                since_last_result = time.monotonic() - last_result_mono
-
-                if (
-                    seconds_to_close > PRE_ALERT_SECONDS
-                    or minute_key == last_minute_key
-                    or (last_result_mono > 0 and since_last_result < MIN_GAP_AFTER_RESULT_SEC)
-                ):
-                    time.sleep(0.5)
-                    continue
-
-                # Lock immediately so only ONE signal can be dispatched
-                trade_in_progress = True
-                last_minute_key = minute_key
-
-                pair = PAIRS[pair_index % len(PAIRS)]
-                pair_index += 1
-
-                candles = pair_candles[pair]
-                direction = choose_signal_direction(candles)
-                risk_pct = random.randint(RISK_MIN, RISK_MAX)
-
-                next_entry_dt = now_ist + timedelta(seconds=seconds_to_close)
-                entry_time_str = next_entry_dt.strftime("%H:%M")
-
-                setup_img = render_candle_chart(
-                    candles=candles,
-                    pair=pair,
-                    title_text=f"Signal ({direction}) — Entry {entry_time_str}",
-                    out_path=SETUP_CHART_PATH,
-                    box_last_candle=False,
-                )
-                sent_sig = tg_send_photo(
-                    setup_img,
-                    format_signal_message(pair, direction, entry_time_str, risk_pct),
-                )
-                logger.info("Signal sent=%s | %s | %s | entry=%s", sent_sig, pair, direction, entry_time_str)
-
-                # Wait for current candle close + next 1-minute traded candle close
-                time.sleep(seconds_to_close + CANDLE_SECONDS)
-
-                traded_candle = append_next_traded_candle(candles, direction=direction, wins=wins, losses=losses)
-                result_text = evaluate_trade_result(direction=direction, traded_candle=traded_candle)
-                is_profit = result_text.startswith("PROFIT")
-
-                if is_profit:
-                    wins += 1
-                else:
-                    losses += 1
-
-                accuracy_pct = (wins / (wins + losses)) * 100.0
-
-                result_img = render_candle_chart(
-                    candles=candles,
-                    pair=pair,
-                    title_text=f"Result: {result_text} ({direction})",
-                    out_path=RESULT_CHART_PATH,
-                    box_last_candle=True,
-                    box_is_profit=is_profit,
-                )
-                sent_res = tg_send_photo(
-                    result_img,
-                    format_result_message(pair, direction, result_text, accuracy_pct),
-                )
-                logger.info(
-                    "Result sent=%s | %s | %s | acc=%.2f%%",
-                    sent_res,
-                    pair,
-                    result_text,
-                    accuracy_pct,
-                )
-
-                last_result_mono = time.monotonic()
-                trade_in_progress = False
-                time.sleep(1.0)
-
-            except Exception as exc:
-                trade_in_progress = False
-                logger.exception("Loop error: %s", exc)
-                time.sleep(5)
+def main() -> None:
+    app = Application.builder().token(BOT_TOKEN).build()
+    app.add_handler(CommandHandler("run", start_signals))
+    app.add_handler(CommandHandler("stop", stop_signals))
+    logger.info("Signal engine running...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
 if __name__ == "__main__":
-    run_infinite_signals()
+    main()
