@@ -6,21 +6,19 @@ import random
 import signal
 import time
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+from matplotlib.patches import Rectangle
+from telegram import Bot, Update
 from telegram.constants import ParseMode
 from telegram.error import TimedOut
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    ContextTypes,
-    MessageHandler,
-    filters,
-)
+from telegram.ext import Application, CommandHandler, ContextTypes
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -35,7 +33,6 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 
-MAX_DAILY_SIGNALS = 300
 SIGNAL_INTERVAL_SECONDS = int(os.getenv("SIGNAL_INTERVAL_SECONDS", "65"))
 RESULT_DELAY_SECONDS = int(os.getenv("RESULT_DELAY_SECONDS", "60"))
 
@@ -118,37 +115,78 @@ def format_result_message(
     return "\n".join(lines)
 
 
-def format_performance_summary(
-    total_signals: int,
-    wins: int,
-    losses: int,
-    win_rate: str,
-) -> str:
-    lines = [
-        f"📊{EM_QUAD}{to_math_bold('PERFORMANCE SUMMARY')}{EM_QUAD}⚡",
-        HEAVY_LINE,
-        f"📊{EM_QUAD}{to_math_bold('Total Signals')}: {to_math_bold(str(total_signals))}",
-        f"✅{EM_QUAD}{to_math_bold('Wins')}: 🟢{EM_QUAD}{to_math_bold(str(wins))}",
-        f"❌{EM_QUAD}{to_math_bold('Losses')}: 🔴{EM_QUAD}{to_math_bold(str(losses))}",
-        f"🎯{EM_QUAD}{to_math_bold('Win Rate')}: {to_math_bold(win_rate)}",
-        f"🇮🇳{EM_QUAD}{to_math_bold('Time Zone')}: {to_math_bold('UTC+5:30')}",
-        HEAVY_LINE,
-        f"🛡️{EM_QUAD}{to_math_bold('TRUE FLOW BOT')}",
-    ]
-    return "\n".join(lines)
+def generate_candles(
+    count: int = 24,
+    bias_dir: str | None = None,
+    is_win: bool | None = None,
+) -> list[tuple[float, float, float, float]]:
+    price = 1.08500
+    candles: list[tuple[float, float, float, float]] = []
+    for i in range(count):
+        open_p = price
+        step = random.uniform(-0.00045, 0.00045)
+        if i >= count - 3 and bias_dir:
+            want_up = (bias_dir == "CALL") if (is_win is None or is_win) else (bias_dir != "CALL")
+            step = abs(random.uniform(0.00015, 0.00055)) * (1.0 if want_up else -1.0)
+        close_p = max(0.50000, open_p + step)
+        high_p = max(open_p, close_p) + abs(random.uniform(0.00005, 0.00030))
+        low_p = min(open_p, close_p) - abs(random.uniform(0.00005, 0.00030))
+        candles.append((open_p, high_p, low_p, close_p))
+        price = close_p
+    return candles
+
+
+def build_chart_image(
+    title: str,
+    candles: list[tuple[float, float, float, float]],
+) -> BytesIO:
+    fig, ax = plt.subplots(figsize=(7.2, 3.6), dpi=150)
+    bg = "#0d1321"
+    fig.patch.set_facecolor(bg)
+    ax.set_facecolor(bg)
+
+    for idx, (o, h, l, c) in enumerate(candles):
+        bull = c >= o
+        color = "#22c55e" if bull else "#ef4444"
+        ax.plot([idx, idx], [l, h], color=color, linewidth=1.2)
+        body_low = min(o, c)
+        body_h = max(abs(c - o), 0.00003)
+        rect = Rectangle((idx - 0.32, body_low), 0.64, body_h, facecolor=color, edgecolor=color)
+        ax.add_patch(rect)
+
+    last_idx = len(candles) - 1
+    lo, lh, ll, lc = candles[-1]
+    last_rect = Rectangle(
+        (last_idx - 0.36, min(lo, lc)),
+        0.72,
+        max(abs(lc - lo), 0.00004),
+        fill=False,
+        edgecolor="#38bdf8",
+        linewidth=1.5,
+    )
+    ax.add_patch(last_rect)
+
+    ax.set_title(title, color="#e2e8f0", fontsize=10, fontweight="bold", pad=10)
+    ax.tick_params(colors="#94a3b8", labelsize=8)
+    for spine in ax.spines.values():
+        spine.set_color("#1e293b")
+    ax.grid(color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.7)
+
+    plt.tight_layout()
+    buf = BytesIO()
+    plt.savefig(buf, format="png", facecolor=bg)
+    plt.close(fig)
+    buf.seek(0)
+    return buf
 
 
 def default_state() -> dict[str, Any]:
     return {
         "owner_id": ADMIN_CHAT_ID or None,
-        "awaiting_target": False,
-        "running": False,
-        "target_signals": 0,
+        "running": True,
         "sent_count": 0,
         "wins": 0,
         "losses": 0,
-        "summary_sent_date": None,
-        "morning_alert_date": None,
     }
 
 
@@ -162,6 +200,7 @@ def load_state() -> dict[str, Any]:
             data = json.load(f)
         st = default_state()
         st.update(data)
+        st["running"] = True
         return st
     except Exception as exc:
         logger.error("State load error: %s", exc)
@@ -185,27 +224,25 @@ def compute_pacing() -> tuple[int, int]:
     return res_delay, gap_sec
 
 
-async def send_channel_post(bot: Bot, text: str) -> None:
+async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
         return
-    await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
+    if photo is not None:
+        await bot.send_photo(
+            chat_id=CHANNEL_ID,
+            photo=photo,
+            caption=text,
+            parse_mode=ParseMode.HTML,
+        )
+    else:
+        await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
 
 
-async def send_private_notice(
-    bot: Bot,
-    chat_id: int,
-    text: str,
-    reply_markup: InlineKeyboardMarkup | None = None,
-) -> None:
+async def send_private_notice(bot: Bot, chat_id: int, text: str) -> None:
     if not chat_id:
         return
     try:
-        await bot.send_message(
-            chat_id=chat_id,
-            text=text,
-            reply_markup=reply_markup,
-            parse_mode=ParseMode.HTML,
-        )
+        await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
     except Exception as exc:
         logger.error("Private notice failed: %s", exc)
 
@@ -213,116 +250,14 @@ async def send_private_notice(
 async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not update.effective_user or not update.effective_chat:
         return
-    uid = update.effective_user.id
-    chat_id = update.effective_chat.id
-
     state = load_state()
-    state["owner_id"] = uid
-    state["awaiting_target"] = False
-    save_state(state)
-
-    kb = InlineKeyboardMarkup(
-        [
-            [InlineKeyboardButton("🟢 Bot Activate", callback_data="bot_activate")],
-            [InlineKeyboardButton("🛑 Stop Bot", callback_data="bot_stop")],
-            [InlineKeyboardButton("📊 Today Stats", callback_data="bot_stats")],
-        ]
-    )
-    await send_private_notice(
-        context.bot,
-        chat_id,
-        "⚙️ <b>TRUE FLOW BOT CONTROLLER</b>\nSelect an action below.",
-        reply_markup=kb,
-    )
-
-
-async def callback_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    query = update.callback_query
-    if not query or not update.effective_chat:
-        return
-    await query.answer()
-
-    chat_id = update.effective_chat.id
-    data = query.data or ""
-    state = load_state()
-
-    if data == "bot_activate":
-        state["awaiting_target"] = True
-        save_state(state)
-        await send_private_notice(
-            context.bot,
-            chat_id,
-            "📊 <b>How many signals does the bot give in the channel today?</b> 🔢",
-        )
-    elif data == "bot_stop":
-        state["running"] = False
-        state["awaiting_target"] = False
-        save_state(state)
-        await send_private_notice(
-            context.bot,
-            chat_id,
-            "🛑 <b>BOT STOPPED SUCCESSFULLY!</b> ⏸️",
-        )
-    elif data == "bot_stats":
-        total = int(state.get("sent_count", 0))
-        wins = int(state.get("wins", 0))
-        losses = int(state.get("losses", 0))
-        win_rate = f"{(wins / total) * 100:.2f}%" if total > 0 else "0.00%"
-        await send_channel_post(
-            context.bot,
-            format_performance_summary(total, wins, losses, win_rate),
-        )
-        await send_private_notice(context.bot, chat_id, "📊 Stats posted to channel.")
-
-
-async def text_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_user or not update.effective_chat or not update.message:
-        return
-    if not update.message.text:
-        return
-
-    chat_id = update.effective_chat.id
-    raw = update.message.text.strip()
-    state = load_state()
-
-    if not state.get("awaiting_target"):
-        return
-
-    try:
-        num = int(raw)
-    except ValueError:
-        await send_private_notice(
-            context.bot,
-            chat_id,
-            "⚠️ Enter a valid number from <b>1</b> to <b>300</b>.",
-        )
-        return
-
-    if num > MAX_DAILY_SIGNALS:
-        await send_private_notice(
-            context.bot,
-            chat_id,
-            "⚠️ The maximum signal limit of the bot is 300. 🚫",
-        )
-        return
-
-    if num < 1:
-        await send_private_notice(context.bot, chat_id, "⚠️ Enter at least <b>1</b>.")
-        return
-
-    state["awaiting_target"] = False
+    state["owner_id"] = update.effective_user.id
     state["running"] = True
-    state["target_signals"] = num
-    state["sent_count"] = 0
-    state["wins"] = 0
-    state["losses"] = 0
-    state["summary_sent_date"] = None
     save_state(state)
-
     await send_private_notice(
         context.bot,
-        chat_id,
-        f"✅ <b>Target locked: {num} signals.</b> Sequential channel posting started.",
+        update.effective_chat.id,
+        "✅ <b>TRUE FLOW BOT</b> is running with charts in unlimited mode.",
     )
 
 
@@ -341,88 +276,48 @@ async def run_safe_loop(bot: Bot) -> None:
 
     while not stop_event.is_set():
         try:
-            cur_ist = now_ist()
-            today_str = cur_ist.strftime("%Y-%m-%d")
             state = load_state()
-            notify_id = int(state.get("owner_id") or ADMIN_CHAT_ID or 0)
+            sent = int(state.get("sent_count", 0))
+            res_delay, gap_sec = compute_pacing()
 
-            if (cur_ist.hour, cur_ist.minute) >= (6, 0) and state.get("morning_alert_date") != today_str:
-                state["morning_alert_date"] = today_str
-                save_state(state)
-                if notify_id:
-                    await send_private_notice(
-                        bot,
-                        notify_id,
-                        "🌅 <b>Set up your bot</b> — Configure today's signal target.",
-                        reply_markup=InlineKeyboardMarkup(
-                            [[InlineKeyboardButton("🟢 Bot Activate", callback_data="bot_activate")]]
-                        ),
-                    )
+            step = sent + 1
+            pair, payout = ACTIVE_PAIRS_80_PLUS[(step - 1) % len(ACTIVE_PAIRS_80_PLUS)]
+            direction = random.choice(["CALL", "PUT"])
+            entry_str = now_ist().strftime("%H:%M")
 
-            if state.get("running"):
-                sent = int(state.get("sent_count", 0))
-                target = int(state.get("target_signals", 0))
+            sig_candles = generate_candles(count=24, bias_dir=direction, is_win=None)
+            sig_photo = build_chart_image(f"{pair} — Signal ({direction})", sig_candles)
 
-                if sent < target:
-                    res_delay, gap_sec = compute_pacing()
+            await send_channel_post(
+                bot,
+                format_signal_message(pair, direction, entry_str, "1 Min", payout),
+                photo=sig_photo,
+            )
+            state["sent_count"] = step
+            save_state(state)
 
-                    step = sent + 1
-                    pair, payout = ACTIVE_PAIRS_80_PLUS[(step - 1) % len(ACTIVE_PAIRS_80_PLUS)]
-                    direction = random.choice(["CALL", "PUT"])
-                    entry_str = now_ist().strftime("%H:%M")
+            await asyncio.sleep(res_delay)
 
-                    await send_channel_post(
-                        bot,
-                        format_signal_message(pair, direction, entry_str, "1 Min", payout),
-                    )
-                    state["sent_count"] = step
-                    save_state(state)
+            is_win = random.random() < 0.80
+            acc = f"{random.uniform(80.5, 94.0):.2f}%"
+            res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
+            res_candles = generate_candles(count=24, bias_dir=direction, is_win=is_win)
+            res_photo = build_chart_image(f"{pair} — Result: {res_label} ({direction})", res_candles)
 
-                    await asyncio.sleep(res_delay)
+            await send_channel_post(
+                bot,
+                format_result_message(pair, direction, is_win, acc),
+                photo=res_photo,
+            )
 
-                    state = load_state()
-                    if not state.get("running"):
-                        continue
+            state = load_state()
+            if is_win:
+                state["wins"] = int(state.get("wins", 0)) + 1
+            else:
+                state["losses"] = int(state.get("losses", 0)) + 1
+            save_state(state)
 
-                    is_win = random.random() < 0.80
-                    acc = f"{random.uniform(80.5, 94.0):.2f}%"
-                    await send_channel_post(
-                        bot,
-                        format_result_message(pair, direction, is_win, acc),
-                    )
-
-                    state = load_state()
-                    if is_win:
-                        state["wins"] = int(state.get("wins", 0)) + 1
-                    else:
-                        state["losses"] = int(state.get("losses", 0)) + 1
-                    save_state(state)
-
-                    if int(state.get("sent_count", 0)) >= int(state.get("target_signals", 0)):
-                        state["running"] = False
-                        save_state(state)
-                        total = int(state.get("sent_count", 0))
-                        wins = int(state.get("wins", 0))
-                        losses = int(state.get("losses", 0))
-                        win_rate = f"{(wins / total) * 100:.2f}%" if total > 0 else "0.00%"
-                        if state.get("summary_sent_date") != today_str:
-                            await send_channel_post(
-                                bot,
-                                format_performance_summary(total, wins, losses, win_rate),
-                            )
-                            state["summary_sent_date"] = today_str
-                            save_state(state)
-                        if notify_id:
-                            await send_private_notice(
-                                bot,
-                                notify_id,
-                                "✅ <b>Daily target completed!</b> Summary posted to channel.",
-                            )
-                    else:
-                        await asyncio.sleep(gap_sec)
-                    continue
-
-            await asyncio.sleep(10)
+            await asyncio.sleep(gap_sec)
 
         except asyncio.TimeoutError:
             continue
@@ -488,8 +383,6 @@ def main() -> None:
                     pass
 
             app.add_handler(CommandHandler("start", start_cmd))
-            app.add_handler(CallbackQueryHandler(callback_cmd))
-            app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_cmd))
             app.run_polling(drop_pending_updates=True)
             break
         except TimedOut as exc:
