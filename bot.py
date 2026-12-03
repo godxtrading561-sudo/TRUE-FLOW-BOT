@@ -4,8 +4,8 @@ import os
 import time
 from datetime import datetime, timedelta, timezone
 
-import matplotlib.pyplot as plt
 import matplotlib.patches as patches
+import matplotlib.pyplot as plt
 import pandas as pd
 import requests
 import yfinance as yf
@@ -40,7 +40,7 @@ def today_ist_str() -> str:
 def wait_for_next_candle_open() -> None:
     """
     Waits until the start of the next 1-minute candle (second == 0)
-    so signals are issued right at candle open, not mid-candle.
+    so signals are issued right at candle open.
     """
     curr = now_ist()
     seconds_left = 60 - curr.second
@@ -166,7 +166,7 @@ def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, fl
         df.columns = df.columns.get_level_values(0)
 
     df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(num_candles)
-    if len(df) < 4:
+    if len(df) < 6:
         raise RuntimeError(f"Insufficient real candle bars for {pair}")
 
     candles: list[tuple[float, float, float, float]] = []
@@ -179,20 +179,37 @@ def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, fl
     return candles
 
 
-def pick_setup_direction(candles: list[tuple[float, float, float, float]]) -> str:
+def find_strong_setup(candles: list[tuple[float, float, float, float]]) -> str | None:
     """
-    Always picks a clear directional bias based on recent candle close vs open
-    so chart direction and signal direction match.
+    Strict momentum & candle-body filter so signals are only taken on clean,
+    high-conviction directional moves rather than choppy/flat candles.
+    Returns 'CALL', 'PUT', or None if setup is weak.
     """
-    last_three = candles[-3:]
-    bull_count = sum(1 for o, c, _, _ in last_three if c > o)
-    bear_count = sum(1 for o, c, _, _ in last_three if c < o)
+    if len(candles) < 6:
+        return None
 
-    if bull_count > bear_count:
+    recent = candles[-5:]
+    bull_bars = sum(1 for o, c, _, _ in recent if c > o)
+    bear_bars = sum(1 for o, c, _, _ in recent if c < o)
+
+    last_o, last_c, last_h, last_l = recent[-1]
+    prev_o, prev_c, _, _ = recent[-2]
+    last_range = max(last_h - last_l, 1e-9)
+    last_body = abs(last_c - last_o)
+
+    # Reject flat/doji candles with weak body
+    if (last_body / last_range) < 0.45:
+        return None
+
+    # Strong bullish continuation: at least 3 of 5 bullish, last 2 green, higher close
+    if bull_bars >= 3 and last_c > last_o and prev_c > prev_o and last_c > prev_c:
         return "CALL"
-    if bear_count > bull_count:
+
+    # Strong bearish continuation: at least 3 of 5 bearish, last 2 red, lower close
+    if bear_bars >= 3 and last_c < last_o and prev_c < prev_o and last_c < prev_c:
         return "PUT"
-    return "CALL" if last_three[-1][1] >= last_three[-1][0] else "PUT"
+
+    return None
 
 
 def build_chart(
@@ -201,8 +218,7 @@ def build_chart(
     label: str,
     ts: str,
     candles: list[tuple[float, float, float, float]],
-    entry_price: float | None = None,
-    exit_price: float | None = None,
+    show_result_box: bool = False,
     is_win: bool | None = None,
 ) -> io.BytesIO:
     fig, ax = plt.subplots(figsize=(8.6, 4.4), dpi=160)
@@ -211,13 +227,6 @@ def build_chart(
 
     all_highs = [c[2] for c in candles]
     all_lows = [c[3] for c in candles]
-    if entry_price is not None:
-        all_highs.append(entry_price)
-        all_lows.append(entry_price)
-    if exit_price is not None:
-        all_highs.append(exit_price)
-        all_lows.append(exit_price)
-
     price_span = max(max(all_highs) - min(all_lows), 1e-6)
     min_body = price_span * 0.035
 
@@ -246,46 +255,32 @@ def build_chart(
             zorder=3,
         )
 
-    # Draw trade box on last candle / result window
-    last_idx = len(candles) - 1
-    if entry_price is not None:
-        ax.axhline(entry_price, color="#38bdf8", linestyle="--", linewidth=1.0, alpha=0.85, zorder=4)
-
-    if exit_price is not None and entry_price is not None:
+    if show_result_box and len(candles) > 0:
+        last_idx = len(candles) - 1
+        _, _, last_h, last_l = candles[last_idx]
+        pad_y = max(price_span * 0.025, (last_h - last_l) * 0.18)
+        rect_bottom = last_l - pad_y
+        rect_height = max((last_h - last_l) + 2 * pad_y, price_span * 0.08)
         box_color = "#22c55e" if is_win else "#ef4444"
-        y_low = min(entry_price, exit_price)
-        y_high = max(entry_price, exit_price)
-        box_h = max(y_high - y_low, price_span * 0.04)
+
         rect = patches.Rectangle(
-            (max(0, last_idx - 1.4), y_low if (y_high - y_low) >= price_span * 0.04 else (entry_price + exit_price) / 2 - box_h / 2),
-            width=2.0,
-            height=box_h,
-            linewidth=1.6,
+            (last_idx - 0.55, rect_bottom),
+            width=1.10,
+            height=rect_height,
+            linewidth=2.2,
             edgecolor=box_color,
-            facecolor=box_color,
-            alpha=0.18,
-            zorder=5,
-        )
-        ax.add_patch(rect)
-    else:
-        # Signal entry box highlight on current candle
-        curr_o, curr_c, curr_h, curr_l = candles[last_idx]
-        sig_color = "#22c55e" if direction == "CALL" else "#ef4444"
-        box_h = max(abs(curr_c - curr_o), price_span * 0.05)
-        rect = patches.Rectangle(
-            (last_idx - 0.45, min(curr_o, curr_c)),
-            width=0.9,
-            height=box_h,
-            linewidth=1.5,
-            edgecolor=sig_color,
             facecolor="none",
-            linestyle="-",
             zorder=5,
         )
         ax.add_patch(rect)
 
+    title_text = (
+        f"{pair} — {label} ({direction})"
+        if show_result_box
+        else f"{pair} — {label} ({direction}) — Entry {ts}"
+    )
     ax.set_title(
-        f"{pair} — {label} ({direction}) — Entry {ts}",
+        title_text,
         color="#f8fafc",
         fontsize=11,
         fontweight="bold",
@@ -393,11 +388,10 @@ def run_session(bot_token: str) -> None:
     state["stats"] = {"total": 0, "wins": 0, "losses": 0}
 
     signals_sent = 0
-    attempts = 0
-    max_attempts = target_signals * 2
+    scan_idx = 0
+    max_scans = target_signals * 15
 
-    while signals_sent < target_signals and attempts < max_attempts:
-        attempts += 1
+    while signals_sent < target_signals and scan_idx < max_scans:
         now_dt = now_ist()
         if now_dt.hour >= 22:
             notify_alert_once(
@@ -409,15 +403,23 @@ def run_session(bot_token: str) -> None:
             )
             break
 
-        pair = ACTIVE_PAIRS[signals_sent % len(ACTIVE_PAIRS)]
+        pair = ACTIVE_PAIRS[scan_idx % len(ACTIVE_PAIRS)]
+        scan_idx += 1
 
         try:
             candles = fetch_real_candles(pair, num_candles=28)
-            direction = pick_setup_direction(candles)
-            entry_price = candles[-1][1]
+            direction = find_strong_setup(candles)
 
-            # Sync signal release right at candle open
+            # Skip weak/choppy market setups and check next pair
+            if direction is None:
+                time.sleep(2)
+                continue
+
             wait_for_next_candle_open()
+
+            # Re-fetch right at candle open so entry price & chart are fresh
+            fresh_candles = fetch_real_candles(pair, num_candles=28)
+            entry_price = fresh_candles[-1][1]
             entry_time = now_ist_str()
 
             sig_chart = build_chart(
@@ -425,8 +427,8 @@ def run_session(bot_token: str) -> None:
                 direction,
                 "Signal",
                 entry_time,
-                candles,
-                entry_price=entry_price,
+                fresh_candles,
+                show_result_box=False,
             )
             sig_caption = (
                 "⚡ *TRUE FLOW SIGNAL ALERT* ⚡\n"
@@ -440,17 +442,15 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, sig_chart, sig_caption):
                 raise RuntimeError(f"Signal send failed for {pair}")
 
-            # Wait 60 seconds for 1-minute candle expiry
+            # Wait 60 seconds for 1-minute expiry
             time.sleep(60)
 
-            # Always deliver result for this signal (never skip result)
             try:
                 res_candles = fetch_real_candles(pair, num_candles=28)
                 exit_price = res_candles[-1][1]
             except Exception:
-                res_candles = candles
-                step = 0.015 if "JPY" in pair else 0.0004
-                exit_price = entry_price + (step if direction == "CALL" else -step)
+                res_candles = fresh_candles
+                exit_price = entry_price
 
             is_win = (exit_price > entry_price) if direction == "CALL" else (exit_price < entry_price)
             res_time = now_ist_str()
@@ -461,8 +461,7 @@ def run_session(bot_token: str) -> None:
                 "Result: PROFIT (ITM)" if is_win else "Result: LOSS (OTM)",
                 res_time,
                 res_candles,
-                entry_price=entry_price,
-                exit_price=exit_price,
+                show_result_box=True,
                 is_win=is_win,
             )
 
@@ -473,19 +472,14 @@ def run_session(bot_token: str) -> None:
             else:
                 state["stats"]["losses"] += 1
 
-            total = state["stats"]["total"]
-            wins = state["stats"]["wins"]
-            acc = (wins / total) * 100.0 if total else 0.0
-
+            # Clean result message — no per-trade accuracy line
             res_caption = (
                 "✅ *TRADE RESULT — PROFIT (ITM)* ✅" if is_win else "❌ *TRADE RESULT — LOSS (OTM)* ❌"
             ) + (
                 "\n━━━━━━━━━━━━━━━━━━━━\n"
                 f"📊 Pair: *{pair}*\n"
                 f"{'▲' if direction == 'CALL' else '▼'} Direction: *{'CALL (Up)' if direction == 'CALL' else 'PUT (Down)'}*\n"
-                f"🕒 Result Time: *{res_time} IST*\n"
-                "━━━━━━━━━━━━━━━━━━━━\n"
-                f"🎯 Trade Accuracy: *{acc:.2f}%*"
+                f"🕒 Result Time: *{res_time} IST*"
             )
             if not send_photo(bot_token, channel_id, res_chart, res_caption):
                 raise RuntimeError(f"Result send failed for {pair}")
