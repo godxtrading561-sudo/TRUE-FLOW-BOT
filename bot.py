@@ -12,6 +12,7 @@ import yfinance as yf
 
 IST = timezone(timedelta(hours=5, minutes=30))
 STATE_FILE = "bot_state.json"
+UNLIMITED_CAP = 10000
 
 PAIR_SYMBOLS = {
     "AUD/CAD": "AUDCAD=X",
@@ -38,10 +39,6 @@ def today_ist_str() -> str:
 
 
 def wait_for_next_candle_open() -> None:
-    """
-    Waits until the start of the next 1-minute candle (second == 0)
-    so signals are issued right at candle open.
-    """
     curr = now_ist()
     seconds_left = 60 - curr.second
     if 0 < seconds_left < 60:
@@ -53,14 +50,14 @@ def load_state() -> dict:
         with open(STATE_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             data.setdefault("buyers", {})
-            data.setdefault("daily_signal_target", 50)
+            data.setdefault("daily_signal_target", UNLIMITED_CAP)
             data.setdefault("last_update_id", 0)
             data.setdefault("stats", {"total": 0, "wins": 0, "losses": 0})
             data.setdefault("last_error_key", "")
             return data
     return {
         "buyers": {},
-        "daily_signal_target": 50,
+        "daily_signal_target": UNLIMITED_CAP,
         "last_update_id": 0,
         "stats": {"total": 0, "wins": 0, "losses": 0},
         "last_error_key": "",
@@ -180,11 +177,6 @@ def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, fl
 
 
 def find_strong_setup(candles: list[tuple[float, float, float, float]]) -> str | None:
-    """
-    Strict momentum & candle-body filter so signals are only taken on clean,
-    high-conviction directional moves rather than choppy/flat candles.
-    Returns 'CALL', 'PUT', or None if setup is weak.
-    """
     if len(candles) < 6:
         return None
 
@@ -197,15 +189,12 @@ def find_strong_setup(candles: list[tuple[float, float, float, float]]) -> str |
     last_range = max(last_h - last_l, 1e-9)
     last_body = abs(last_c - last_o)
 
-    # Reject flat/doji candles with weak body
     if (last_body / last_range) < 0.45:
         return None
 
-    # Strong bullish continuation: at least 3 of 5 bullish, last 2 green, higher close
     if bull_bars >= 3 and last_c > last_o and prev_c > prev_o and last_c > prev_c:
         return "CALL"
 
-    # Strong bearish continuation: at least 3 of 5 bearish, last 2 red, lower close
     if bear_bars >= 3 and last_c < last_o and prev_c < prev_o and last_c < prev_c:
         return "PUT"
 
@@ -351,19 +340,18 @@ def poll_telegram_updates(bot_token: str, state: dict) -> None:
             continue
 
         buyer_info = state.get("buyers", {}).get(str(sender_id), {})
-        if buyer_info.get("unlocked") and text.isdigit():
-            count = int(text)
-            if count > 300:
-                send_text(bot_token, chat_id, "⚠️ The maximum signal limit of the bot is 300. 🚫")
-            elif 1 <= count <= 300:
-                state["daily_signal_target"] = count
-                send_text(
-                    bot_token,
-                    chat_id,
-                    f"✅ Daily signal target updated to *{count}* signals (Max 300).",
-                )
-            else:
-                send_text(bot_token, chat_id, "⚠️ Please enter a number between *1* and *300*.")
+        if buyer_info.get("unlocked"):
+            low = text.lower()
+            if low in ("0", "unlimited", "unlim"):
+                state["daily_signal_target"] = UNLIMITED_CAP
+                send_text(bot_token, chat_id, "✅ Signal target set to *UNLIMITED*.")
+            elif text.isdigit():
+                count = int(text)
+                if 1 <= count <= 300:
+                    state["daily_signal_target"] = count
+                    send_text(bot_token, chat_id, f"✅ Daily signal target updated to *{count}* signals.")
+                else:
+                    send_text(bot_token, chat_id, "⚠️ Enter `1`–`300` or `unlimited`.")
 
 
 def run_session(bot_token: str) -> None:
@@ -384,12 +372,13 @@ def run_session(bot_token: str) -> None:
         save_state(state)
         return
 
-    target_signals = max(1, min(300, int(state.get("daily_signal_target", 50))))
+    raw_target = int(state.get("daily_signal_target", UNLIMITED_CAP))
+    target_signals = UNLIMITED_CAP if raw_target <= 0 else min(raw_target, UNLIMITED_CAP)
     state["stats"] = {"total": 0, "wins": 0, "losses": 0}
 
     signals_sent = 0
     scan_idx = 0
-    max_scans = target_signals * 15
+    max_scans = target_signals * 20
 
     while signals_sent < target_signals and scan_idx < max_scans:
         now_dt = now_ist()
@@ -410,14 +399,12 @@ def run_session(bot_token: str) -> None:
             candles = fetch_real_candles(pair, num_candles=28)
             direction = find_strong_setup(candles)
 
-            # Skip weak/choppy market setups and check next pair
             if direction is None:
                 time.sleep(2)
                 continue
 
             wait_for_next_candle_open()
 
-            # Re-fetch right at candle open so entry price & chart are fresh
             fresh_candles = fetch_real_candles(pair, num_candles=28)
             entry_price = fresh_candles[-1][1]
             entry_time = now_ist_str()
@@ -442,7 +429,6 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, sig_chart, sig_caption):
                 raise RuntimeError(f"Signal send failed for {pair}")
 
-            # Wait 60 seconds for 1-minute expiry
             time.sleep(60)
 
             try:
@@ -472,7 +458,6 @@ def run_session(bot_token: str) -> None:
             else:
                 state["stats"]["losses"] += 1
 
-            # Clean result message — no per-trade accuracy line
             res_caption = (
                 "✅ *TRADE RESULT — PROFIT (ITM)* ✅" if is_win else "❌ *TRADE RESULT — LOSS (OTM)* ❌"
             ) + (
