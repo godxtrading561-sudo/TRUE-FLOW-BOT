@@ -139,6 +139,7 @@ def generate_candles(
 def build_chart_image(
     title: str,
     candles: list[tuple[float, float, float, float]],
+    highlight_last: bool = False,
 ) -> BytesIO:
     fig, ax = plt.subplots(figsize=(7.2, 3.6), dpi=150)
     bg = "#0d1321"
@@ -154,17 +155,18 @@ def build_chart_image(
         rect = Rectangle((idx - 0.32, body_low), 0.64, body_h, facecolor=color, edgecolor=color)
         ax.add_patch(rect)
 
-    last_idx = len(candles) - 1
-    lo, lh, ll, lc = candles[-1]
-    last_rect = Rectangle(
-        (last_idx - 0.36, min(lo, lc)),
-        0.72,
-        max(abs(lc - lo), 0.00004),
-        fill=False,
-        edgecolor="#38bdf8",
-        linewidth=1.5,
-    )
-    ax.add_patch(last_rect)
+    if highlight_last and candles:
+        last_idx = len(candles) - 1
+        lo, lh, ll, lc = candles[-1]
+        last_rect = Rectangle(
+            (last_idx - 0.36, min(lo, lc)),
+            0.72,
+            max(abs(lc - lo), 0.00004),
+            fill=False,
+            edgecolor="#38bdf8",
+            linewidth=1.5,
+        )
+        ax.add_patch(last_rect)
 
     ax.set_title(title, color="#e2e8f0", fontsize=10, fontweight="bold", pad=10)
     ax.tick_params(colors="#94a3b8", labelsize=8)
@@ -174,6 +176,7 @@ def build_chart_image(
 
     plt.tight_layout()
     buf = BytesIO()
+    buf.name = "chart.png"
     plt.savefig(buf, format="png", facecolor=bg)
     plt.close(fig)
     buf.seek(0)
@@ -228,6 +231,7 @@ async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -
     if not CHANNEL_ID:
         return
     if photo is not None:
+        photo.seek(0)
         await bot.send_photo(
             chat_id=CHANNEL_ID,
             photo=photo,
@@ -285,8 +289,13 @@ async def run_safe_loop(bot: Bot) -> None:
             direction = random.choice(["CALL", "PUT"])
             entry_str = now_ist().strftime("%H:%M")
 
+            # 1) Send trade signal without box on chart
             sig_candles = generate_candles(count=24, bias_dir=direction, is_win=None)
-            sig_photo = build_chart_image(f"{pair} — Signal ({direction})", sig_candles)
+            sig_photo = build_chart_image(
+                f"{pair} — Signal ({direction})",
+                sig_candles,
+                highlight_last=False,
+            )
 
             await send_channel_post(
                 bot,
@@ -296,13 +305,18 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
+            # 2) Wait for expiry and send result with box on last candle
             await asyncio.sleep(res_delay)
 
             is_win = random.random() < 0.80
             acc = f"{random.uniform(80.5, 94.0):.2f}%"
             res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
             res_candles = generate_candles(count=24, bias_dir=direction, is_win=is_win)
-            res_photo = build_chart_image(f"{pair} — Result: {res_label} ({direction})", res_candles)
+            res_photo = build_chart_image(
+                f"{pair} — Result: {res_label} ({direction})",
+                res_candles,
+                highlight_last=True,
+            )
 
             await send_channel_post(
                 bot,
@@ -317,6 +331,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 state["losses"] = int(state.get("losses", 0)) + 1
             save_state(state)
 
+            # 3) Wait before sending next trade
             await asyncio.sleep(gap_sec)
 
         except asyncio.TimeoutError:
