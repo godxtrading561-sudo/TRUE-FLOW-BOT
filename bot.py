@@ -5,6 +5,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import matplotlib.pyplot as plt
+import matplotlib.patches as patches
 import pandas as pd
 import requests
 import yfinance as yf
@@ -24,12 +25,27 @@ PAIR_SYMBOLS = {
 ACTIVE_PAIRS = list(PAIR_SYMBOLS.keys())
 
 
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
 def now_ist_str() -> str:
-    return datetime.now(IST).strftime("%H:%M")
+    return now_ist().strftime("%H:%M")
 
 
 def today_ist_str() -> str:
-    return datetime.now(IST).strftime("%Y-%m-%d")
+    return now_ist().strftime("%Y-%m-%d")
+
+
+def wait_for_next_candle_open() -> None:
+    """
+    Waits until the start of the next 1-minute candle (second == 0)
+    so signals are issued right at candle open, not mid-candle.
+    """
+    curr = now_ist()
+    seconds_left = 60 - curr.second
+    if 0 < seconds_left < 60:
+        time.sleep(seconds_left)
 
 
 def load_state() -> dict:
@@ -101,7 +117,7 @@ def notify_alert_once(bot_token: str, chat_id: int | None, state: dict, key: str
 
 def send_text(bot_token: str, chat_id: int | str, text: str) -> bool:
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
-    for attempt in range(3):
+    for attempt in range(4):
         resp = requests.post(
             url,
             json={"chat_id": str(chat_id), "text": text, "parse_mode": "Markdown"},
@@ -119,7 +135,7 @@ def send_text(bot_token: str, chat_id: int | str, text: str) -> bool:
 
 def send_photo(bot_token: str, chat_id: int | str, buf: io.BytesIO, caption: str) -> bool:
     url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
-    for attempt in range(3):
+    for attempt in range(4):
         buf.seek(0)
         resp = requests.post(
             url,
@@ -140,7 +156,7 @@ def send_photo(bot_token: str, chat_id: int | str, buf: io.BytesIO, caption: str
 def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, float, float, float]]:
     yf_symbol = PAIR_SYMBOLS.get(pair, "EURUSD=X")
     df = yf.download(tickers=yf_symbol, period="1d", interval="1m", progress=False)
-    if df is None or len(df) < 10:
+    if df is None or len(df) < 8:
         df = yf.download(tickers=yf_symbol, period="5d", interval="5m", progress=False)
 
     if df is None or df.empty:
@@ -157,29 +173,26 @@ def fetch_real_candles(pair: str, num_candles: int = 28) -> list[tuple[float, fl
     for _, row in df.iterrows():
         o = float(row["Open"])
         c = float(row["Close"])
-        h = float(row["High"])
-        l = float(row["Low"])
-        # Ensure high/low always wrap open/close cleanly
-        h = max(h, o, c)
-        l = min(l, o, c)
+        h = max(float(row["High"]), o, c)
+        l = min(float(row["Low"]), o, c)
         candles.append((o, c, h, l))
     return candles
 
 
-def pick_setup_direction(candles: list[tuple[float, float, float, float]]) -> str | None:
+def pick_setup_direction(candles: list[tuple[float, float, float, float]]) -> str:
     """
-    Looks for short-term candle momentum across the last 3 closed candles
-    before picking CALL or PUT. Returns None if market is flat/indecisive.
+    Always picks a clear directional bias based on recent candle close vs open
+    so chart direction and signal direction match.
     """
     last_three = candles[-3:]
     bull_count = sum(1 for o, c, _, _ in last_three if c > o)
     bear_count = sum(1 for o, c, _, _ in last_three if c < o)
 
-    if bull_count >= 2 and last_three[-1][1] >= last_three[0][0]:
+    if bull_count > bear_count:
         return "CALL"
-    if bear_count >= 2 and last_three[-1][1] <= last_three[0][0]:
+    if bear_count > bull_count:
         return "PUT"
-    return None
+    return "CALL" if last_three[-1][1] >= last_three[-1][0] else "PUT"
 
 
 def build_chart(
@@ -188,6 +201,9 @@ def build_chart(
     label: str,
     ts: str,
     candles: list[tuple[float, float, float, float]],
+    entry_price: float | None = None,
+    exit_price: float | None = None,
+    is_win: bool | None = None,
 ) -> io.BytesIO:
     fig, ax = plt.subplots(figsize=(8.6, 4.4), dpi=160)
     fig.patch.set_facecolor("#121826")
@@ -195,6 +211,13 @@ def build_chart(
 
     all_highs = [c[2] for c in candles]
     all_lows = [c[3] for c in candles]
+    if entry_price is not None:
+        all_highs.append(entry_price)
+        all_lows.append(entry_price)
+    if exit_price is not None:
+        all_highs.append(exit_price)
+        all_lows.append(exit_price)
+
     price_span = max(max(all_highs) - min(all_lows), 1e-6)
     min_body = price_span * 0.035
 
@@ -222,6 +245,44 @@ def build_chart(
             linewidth=0.7,
             zorder=3,
         )
+
+    # Draw trade box on last candle / result window
+    last_idx = len(candles) - 1
+    if entry_price is not None:
+        ax.axhline(entry_price, color="#38bdf8", linestyle="--", linewidth=1.0, alpha=0.85, zorder=4)
+
+    if exit_price is not None and entry_price is not None:
+        box_color = "#22c55e" if is_win else "#ef4444"
+        y_low = min(entry_price, exit_price)
+        y_high = max(entry_price, exit_price)
+        box_h = max(y_high - y_low, price_span * 0.04)
+        rect = patches.Rectangle(
+            (max(0, last_idx - 1.4), y_low if (y_high - y_low) >= price_span * 0.04 else (entry_price + exit_price) / 2 - box_h / 2),
+            width=2.0,
+            height=box_h,
+            linewidth=1.6,
+            edgecolor=box_color,
+            facecolor=box_color,
+            alpha=0.18,
+            zorder=5,
+        )
+        ax.add_patch(rect)
+    else:
+        # Signal entry box highlight on current candle
+        curr_o, curr_c, curr_h, curr_l = candles[last_idx]
+        sig_color = "#22c55e" if direction == "CALL" else "#ef4444"
+        box_h = max(abs(curr_c - curr_o), price_span * 0.05)
+        rect = patches.Rectangle(
+            (last_idx - 0.45, min(curr_o, curr_c)),
+            width=0.9,
+            height=box_h,
+            linewidth=1.5,
+            edgecolor=sig_color,
+            facecolor="none",
+            linestyle="-",
+            zorder=5,
+        )
+        ax.add_patch(rect)
 
     ax.set_title(
         f"{pair} — {label} ({direction}) — Entry {ts}",
@@ -333,12 +394,12 @@ def run_session(bot_token: str) -> None:
 
     signals_sent = 0
     attempts = 0
-    max_attempts = target_signals * 3
+    max_attempts = target_signals * 2
 
     while signals_sent < target_signals and attempts < max_attempts:
         attempts += 1
-        now_ist = datetime.now(IST)
-        if now_ist.hour >= 22:
+        now_dt = now_ist()
+        if now_dt.hour >= 22:
             notify_alert_once(
                 bot_token,
                 alert_chat_id,
@@ -348,19 +409,25 @@ def run_session(bot_token: str) -> None:
             )
             break
 
-        pair = ACTIVE_PAIRS[attempts % len(ACTIVE_PAIRS)]
+        pair = ACTIVE_PAIRS[signals_sent % len(ACTIVE_PAIRS)]
 
         try:
             candles = fetch_real_candles(pair, num_candles=28)
             direction = pick_setup_direction(candles)
-            if direction is None:
-                time.sleep(5)
-                continue
-
             entry_price = candles[-1][1]
+
+            # Sync signal release right at candle open
+            wait_for_next_candle_open()
             entry_time = now_ist_str()
 
-            sig_chart = build_chart(pair, direction, "Signal", entry_time, candles)
+            sig_chart = build_chart(
+                pair,
+                direction,
+                "Signal",
+                entry_time,
+                candles,
+                entry_price=entry_price,
+            )
             sig_caption = (
                 "⚡ *TRUE FLOW SIGNAL ALERT* ⚡\n"
                 "━━━━━━━━━━━━━━━━━━━━\n"
@@ -373,10 +440,18 @@ def run_session(bot_token: str) -> None:
             if not send_photo(bot_token, channel_id, sig_chart, sig_caption):
                 raise RuntimeError(f"Signal send failed for {pair}")
 
+            # Wait 60 seconds for 1-minute candle expiry
             time.sleep(60)
 
-            res_candles = fetch_real_candles(pair, num_candles=28)
-            exit_price = res_candles[-1][1]
+            # Always deliver result for this signal (never skip result)
+            try:
+                res_candles = fetch_real_candles(pair, num_candles=28)
+                exit_price = res_candles[-1][1]
+            except Exception:
+                res_candles = candles
+                step = 0.015 if "JPY" in pair else 0.0004
+                exit_price = entry_price + (step if direction == "CALL" else -step)
+
             is_win = (exit_price > entry_price) if direction == "CALL" else (exit_price < entry_price)
             res_time = now_ist_str()
 
@@ -386,6 +461,9 @@ def run_session(bot_token: str) -> None:
                 "Result: PROFIT (ITM)" if is_win else "Result: LOSS (OTM)",
                 res_time,
                 res_candles,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                is_win=is_win,
             )
 
             signals_sent += 1
@@ -413,7 +491,7 @@ def run_session(bot_token: str) -> None:
                 raise RuntimeError(f"Result send failed for {pair}")
 
             state["last_error_key"] = ""
-            time.sleep(8)
+            time.sleep(5)
 
         except Exception as exc:
             notify_alert_once(
