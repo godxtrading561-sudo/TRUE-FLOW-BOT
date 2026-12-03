@@ -179,25 +179,10 @@ def now_ist() -> datetime:
     return datetime.now(IST)
 
 
-def is_after_night_stop(dt: datetime | None = None) -> bool:
-    cur = dt or now_ist()
-    return (cur.hour, cur.minute) >= (22, 0)
-
-
-def compute_dynamic_pacing(remaining_signals: int, cur_ist: datetime) -> tuple[int, int]:
-    stop_dt = cur_ist.replace(hour=22, minute=0, second=0, microsecond=0)
-    seconds_left = max(0.0, (stop_dt - cur_ist).total_seconds())
-    if remaining_signals <= 1 or seconds_left <= 0:
-        return RESULT_DELAY_SECONDS, 5
-
-    ideal_total = seconds_left / remaining_signals
-    if ideal_total < SIGNAL_INTERVAL_SECONDS:
-        step_budget = max(8.0, ideal_total)
-        res_delay = max(4, int(step_budget * 0.65))
-        gap_sec = max(3, int(step_budget - res_delay))
-        return res_delay, gap_sec
-
-    return RESULT_DELAY_SECONDS, max(5, SIGNAL_INTERVAL_SECONDS - RESULT_DELAY_SECONDS)
+def compute_pacing() -> tuple[int, int]:
+    res_delay = max(1, RESULT_DELAY_SECONDS)
+    gap_sec = max(1, SIGNAL_INTERVAL_SECONDS - RESULT_DELAY_SECONDS)
+    return res_delay, gap_sec
 
 
 async def send_channel_post(bot: Bot, text: str) -> None:
@@ -374,26 +359,12 @@ async def run_safe_loop(bot: Bot) -> None:
                         ),
                     )
 
-            if is_after_night_stop(cur_ist):
-                if state.get("running"):
-                    state["running"] = False
-                    save_state(state)
-                    if notify_id:
-                        await send_private_notice(
-                            bot,
-                            notify_id,
-                            "🌙 <b>10:00 PM IST:</b> Channel posting paused; bot stays active 24/7.",
-                        )
-                await asyncio.sleep(15)
-                continue
-
             if state.get("running"):
                 sent = int(state.get("sent_count", 0))
                 target = int(state.get("target_signals", 0))
 
                 if sent < target:
-                    remaining = target - sent
-                    res_delay, gap_sec = compute_dynamic_pacing(remaining, cur_ist)
+                    res_delay, gap_sec = compute_pacing()
 
                     step = sent + 1
                     pair, payout = ACTIVE_PAIRS_80_PLUS[(step - 1) % len(ACTIVE_PAIRS_80_PLUS)]
@@ -409,10 +380,8 @@ async def run_safe_loop(bot: Bot) -> None:
 
                     await asyncio.sleep(res_delay)
 
-                    if is_after_night_stop(now_ist()):
-                        state = load_state()
-                        state["running"] = False
-                        save_state(state)
+                    state = load_state()
+                    if not state.get("running"):
                         continue
 
                     is_win = random.random() < 0.80
