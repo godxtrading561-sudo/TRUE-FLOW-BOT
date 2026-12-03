@@ -116,7 +116,7 @@ def format_result_message(
 
 
 def generate_candles(
-    count: int = 24,
+    count: int = 28,
     bias_dir: str | None = None,
     is_win: bool | None = None,
 ) -> list[tuple[float, float, float, float]]:
@@ -141,7 +141,7 @@ def build_chart_image(
     candles: list[tuple[float, float, float, float]],
     highlight_last: bool = False,
 ) -> BytesIO:
-    fig, ax = plt.subplots(figsize=(7.2, 3.6), dpi=150)
+    fig, ax = plt.subplots(figsize=(8.0, 3.8), dpi=150)
     bg = "#0d1321"
     fig.patch.set_facecolor(bg)
     ax.set_facecolor(bg)
@@ -149,27 +149,36 @@ def build_chart_image(
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         color = "#22c55e" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=color, linewidth=1.2)
+        ax.plot([idx, idx], [l, h], color=color, linewidth=1.3)
         body_low = min(o, c)
         body_h = max(abs(c - o), 0.00003)
-        rect = Rectangle((idx - 0.32, body_low), 0.64, body_h, facecolor=color, edgecolor=color)
+        rect = Rectangle((idx - 0.30, body_low), 0.60, body_h, facecolor=color, edgecolor=color)
         ax.add_patch(rect)
 
     if highlight_last and candles:
         last_idx = len(candles) - 1
-        lo, lh, ll, lc = candles[-1]
+        lo, _, _, lc = candles[-1]
+        last_is_green = lc >= lo
+        # Green candle -> Red box; Red candle -> Green box
+        box_color = "#ef4444" if last_is_green else "#22c55e"
+
+        y_min, y_max = ax.get_ylim()
+        pad_y = max((y_max - y_min) * 0.015, 0.00004)
+        body_bot = min(lo, lc) - pad_y
+        body_top = max(lo, lc) + pad_y
         last_rect = Rectangle(
-            (last_idx - 0.36, min(lo, lc)),
-            0.72,
-            max(abs(lc - lo), 0.00004),
+            (last_idx - 0.44, body_bot),
+            0.88,
+            max(body_top - body_bot, 0.00008),
             fill=False,
-            edgecolor="#38bdf8",
-            linewidth=1.5,
+            edgecolor=box_color,
+            linewidth=2.0,
+            zorder=5,
         )
         ax.add_patch(last_rect)
 
     ax.set_title(title, color="#e2e8f0", fontsize=10, fontweight="bold", pad=10)
-    ax.tick_params(colors="#94a3b8", labelsize=8)
+    ax.tick_params(colors="#cbd5e1", labelsize=8)
     for spine in ax.spines.values():
         spine.set_color("#1e293b")
     ax.grid(color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.7)
@@ -290,7 +299,7 @@ async def run_safe_loop(bot: Bot) -> None:
             entry_str = now_ist().strftime("%H:%M")
 
             # 1) Send trade signal without box on chart
-            sig_candles = generate_candles(count=24, bias_dir=direction, is_win=None)
+            sig_candles = generate_candles(count=28, bias_dir=direction, is_win=None)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
                 sig_candles,
@@ -305,13 +314,13 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # 2) Wait for expiry and send result with box on last candle
+            # 2) Wait for expiry and send result with opposite-color box on last candle
             await asyncio.sleep(res_delay)
 
             is_win = random.random() < 0.80
             acc = f"{random.uniform(80.5, 94.0):.2f}%"
             res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-            res_candles = generate_candles(count=24, bias_dir=direction, is_win=is_win)
+            res_candles = generate_candles(count=28, bias_dir=direction, is_win=is_win)
             res_photo = build_chart_image(
                 f"{pair} — Result: {res_label} ({direction})",
                 res_candles,
