@@ -157,22 +157,22 @@ def build_chart_image(
 
     if highlight_last and candles:
         last_idx = len(candles) - 1
-        lo, _, _, lc = candles[-1]
+        lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
-        # Green candle -> Red box; Red candle -> Green box
+        # Green candle -> Red box; Red candle -> Green box (no blue box anywhere)
         box_color = "#ef4444" if last_is_green else "#22c55e"
 
         y_min, y_max = ax.get_ylim()
-        pad_y = max((y_max - y_min) * 0.015, 0.00004)
-        body_bot = min(lo, lc) - pad_y
-        body_top = max(lo, lc) + pad_y
+        pad_y = max((y_max - y_min) * 0.012, 0.00003)
+        full_bot = ll - pad_y
+        full_top = lh + pad_y
         last_rect = Rectangle(
-            (last_idx - 0.44, body_bot),
-            0.88,
-            max(body_top - body_bot, 0.00008),
+            (last_idx - 0.46, full_bot),
+            0.92,
+            max(full_top - full_bot, 0.00008),
             fill=False,
             edgecolor=box_color,
-            linewidth=2.0,
+            linewidth=2.8,
             zorder=5,
         )
         ax.add_patch(last_rect)
@@ -314,7 +314,7 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # 2) Wait for expiry and send result with opposite-color box on last candle
+            # 2) Wait for expiry and send result with bold box around full last candle
             await asyncio.sleep(res_delay)
 
             is_win = random.random() < 0.80
