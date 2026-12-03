@@ -458,13 +458,22 @@ def run_session(bot_token: str) -> None:
             else:
                 state["stats"]["losses"] += 1
 
+            total = state["stats"]["total"]
+            wins = state["stats"]["wins"]
+            acc = (wins / total) * 100.0 if total else 0.0
+
+            header = "✅ TRADE RESULT — PROFIT (ITM) ✅" if is_win else "❌ TRADE RESULT — LOSS (OTM) ❌"
+            dir_icon = "🔼" if direction == "CALL" else "🔽"
+            dir_text = "CALL (Up)" if direction == "CALL" else "PUT (Down)"
+
             res_caption = (
-                "✅ *TRADE RESULT — PROFIT (ITM)* ✅" if is_win else "❌ *TRADE RESULT — LOSS (OTM)* ❌"
-            ) + (
-                "\n━━━━━━━━━━━━━━━━━━━━\n"
-                f"📊 Pair: *{pair}*\n"
-                f"{'▲' if direction == 'CALL' else '▼'} Direction: *{'CALL (Up)' if direction == 'CALL' else 'PUT (Down)'}*\n"
-                f"🕒 Result Time: *{res_time} IST*"
+                f"{header}\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"📊 Pair: {pair}\n"
+                f"{dir_icon}Direction: {dir_text}\n"
+                "⏳Time Zone: 🇮🇳UTC+5:30\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"🎯 Trade Accuracy: {acc:.2f}%"
             )
             if not send_photo(bot_token, channel_id, res_chart, res_caption):
                 raise RuntimeError(f"Result send failed for {pair}")
