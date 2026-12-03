@@ -1,240 +1,228 @@
-import asyncio
-import logging
 import os
-import random
-from datetime import datetime
-import pytz
+import io
+import json
+from datetime import datetime, timezone, timedelta
+import matplotlib.pyplot as plt
+import requests
 
-from telegram import Update
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    ContextTypes,
-)
-
-# ================= CONFIG =================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-TARGET_CHAT_ID = int(os.getenv("TARGET_CHAT_ID", "0"))  # Channel ID ya test chat ID (-100...)
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0"))
-
-IST = pytz.timezone("Asia/Kolkata")
-MIN_PAYOUT_PERCENT = 80
-MAX_DAILY_SIGNALS = 300
-EXPIRY_SECONDS = 60
-GAP_SECONDS = 5
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger(__name__)
-
-session_state = {
-    "running": False,
-    "target_signals": 0,
-    "total_trades": 0,
-    "wins": 0,
-    "losses": 0,
-    "last_pair": None,
-    "task": None,
-}
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
-# ================= 80%+ TOP PAIR ENGINE =================
-def fetch_current_market_pairs() -> list[dict]:
+def now_ist_str() -> str:
+    return datetime.now(IST).strftime("%I:%M %p")
+
+
+def build_candle_chart(
+    pair: str,
+    direction: str,
+    outcome_label: str,
+    entry_time: str,
+    prices: list[float],
+) -> io.BytesIO:
     """
-    Ussi waqt ke top active pairs aur unka live payout (%) return karo.
-    Jinka payout >= 80% ho, sirf wahi signal ke liye aayenge.
+    Draws a clean candlestick-style chart strictly for the active `pair`
+    and `direction` so the chart, pair, and timestamp never mismatch.
     """
-    return [
-        {"pair": "EUR/USD (OTC)", "payout": 86, "is_top": True},
-        {"pair": "GBP/USD (OTC)", "payout": 84, "is_top": True},
-        {"pair": "USD/JPY (OTC)", "payout": 82, "is_top": True},
-        {"pair": "EUR/JPY (OTC)", "payout": 85, "is_top": True},
-        {"pair": "GBP/JPY (OTC)", "payout": 81, "is_top": False},
-    ]
+    fig, ax = plt.subplots(figsize=(7, 3.6), dpi=150)
+    fig.patch.set_facecolor("#0f172a")
+    ax.set_facecolor("#0f172a")
+
+    for i in range(1, len(prices)):
+        prev_p = prices[i - 1]
+        curr_p = prices[i]
+        color = "#22c55e" if curr_p >= prev_p else "#ef4444"
+        high_p = max(prev_p, curr_p) + abs(curr_p - prev_p) * 0.25 + 0.002
+        low_p = min(prev_p, curr_p) - abs(curr_p - prev_p) * 0.25 - 0.002
+
+        ax.plot([i, i], [low_p, high_p], color=color, linewidth=1.2)
+        body_low = min(prev_p, curr_p)
+        body_h = max(abs(curr_p - prev_p), 0.0015)
+        ax.bar(
+            i,
+            body_h,
+            bottom=body_low,
+            width=0.55,
+            color=color,
+            edgecolor=color,
+        )
+
+    title_text = f"{pair} — {outcome_label} ({direction}) — {entry_time} IST"
+    ax.set_title(title_text, color="#f8fafc", fontsize=10, fontweight="bold", pad=10)
+    ax.tick_params(colors="#94a3b8", labelsize=8)
+    ax.grid(True, linestyle="--", alpha=0.15, color="#cbd5e1")
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    plt.tight_layout()
+    buf = io.BytesIO()
+    plt.savefig(buf, format="png", facecolor=fig.get_facecolor())
+    plt.close(fig)
+    buf.seek(0)
+    return buf
 
 
-def get_top_80_plus_pairs(min_payout: int = MIN_PAYOUT_PERCENT) -> list[dict]:
-    pairs = fetch_current_market_pairs()
-    qualified = [p for p in pairs if p.get("payout", 0) >= min_payout]
-    qualified.sort(
-        key=lambda x: (1 if x.get("is_top") else 0, x.get("payout", 0)),
-        reverse=True,
+def format_signal_message(trade: dict) -> str:
+    return (
+        "⚡ *TRUE FLOW SIGNAL ALERT* ⚡\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 Pair: *{trade['pair']}*\n"
+        f"{'🟢' if trade['direction'] == 'CALL' else '🔴'} Direction: *{trade['direction']}*\n"
+        f"⏳ Expiry: *{trade['expiry']}*\n"
+        f"🕒 Entry Time: *{trade['entry_time']} IST*\n"
+        "🛡️ Risk Management: *5% (No Martingale)*"
     )
-    return qualified
 
 
-def pick_next_80_plus_pair(last_pair: str | None = None) -> dict | None:
-    qualified = get_top_80_plus_pairs(MIN_PAYOUT_PERCENT)
-    if not qualified:
-        return None
-    pool = [p for p in qualified if p["pair"] != last_pair] or qualified
-    return random.choice(pool[:5])
+def format_result_message(trade: dict, is_win: bool, accuracy: float) -> str:
+    status_line = (
+        "✅ *TRADE RESULT — PROFIT (ITM)* ✅"
+        if is_win
+        else "❌ *TRADE RESULT — LOSS (OTM)* ❌"
+    )
+    dir_line = "CALL (Up)" if trade["direction"] == "CALL" else "PUT (Down)"
+    return (
+        f"{status_line}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 Pair: *{trade['pair']}*\n"
+        f"{'▲' if trade['direction'] == 'CALL' else '▼'} Direction: *{dir_line}*\n"
+        f"🕒 Result Time: *{now_ist_str()} IST*\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🎯 Trade Accuracy: *{accuracy:.2f}%*"
+    )
 
 
-# ================= CHART HOOKS (CONNECT YOUR CHART FUNCTION HERE) =================
-async def build_signal_chart(pair: str, direction: str) -> str | None:
+def send_telegram_photo(
+    bot_token: str,
+    chat_id: str | int,
+    photo_buf: io.BytesIO,
+    caption: str,
+) -> bool:
+    url = f"https://api.telegram.org/bot{bot_token}/sendPhoto"
+    files = {"photo": ("chart.png", photo_buf, "image/png")}
+    data = {
+        "chat_id": str(chat_id),
+        "caption": caption,
+        "parse_mode": "Markdown",
+    }
+    resp = requests.post(url, data=data, files=files, timeout=20)
+    return resp.ok
+
+
+def send_telegram_text(bot_token: str, chat_id: str | int, text: str) -> bool:
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    payload = {
+        "chat_id": str(chat_id),
+        "text": text,
+        "parse_mode": "Markdown",
+    }
+    resp = requests.post(url, json=payload, timeout=15)
+    return resp.ok
+
+
+def execute_locked_trade(
+    bot_token: str,
+    channel_id: str | int,
+    buyer_private_chat_id: str | int,
+    pair: str,
+    direction: str,
+    prices: list[float],
+    is_win: bool,
+    accuracy: float,
+) -> None:
     """
-    Yahan apna existing signal chart generator call karo jo `pair` aur `direction`
-    ke exact match mein image path return kare.
+    Locks a single `trade` object so signal and result always use the exact
+    same `pair`, `direction`, and live IST timestamp. Any technical error
+    goes strictly to `buyer_private_chat_id`, never to `channel_id`.
     """
-    return None
-
-
-async def build_result_chart(pair: str, direction: str, is_win: bool) -> str | None:
-    """
-    Yahan apna existing result chart generator call karo jo usi `pair` ke
-    closed candle + WIN/LOSS outcome ke saath image path return kare.
-    """
-    return None
-
-
-# ================= SIGNAL SESSION LOOP =================
-async def run_signal_loop(bot, chat_id: int, target_count: int) -> None:
-    session_state["running"] = True
-    session_state["total_trades"] = 0
-    session_state["wins"] = 0
-    session_state["losses"] = 0
+    trade = {
+        "pair": pair,
+        "direction": direction,
+        "expiry": "1 Minute",
+        "entry_time": now_ist_str(),
+    }
 
     try:
-        for i in range(1, target_count + 1):
-            if not session_state["running"]:
-                break
-
-            pair_info = pick_next_80_plus_pair(session_state["last_pair"])
-            if not pair_info:
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text="⚠️ Abhi koi pair *80%+ payout* par available nahi hai. 10s baad dobara check hoga.",
-                    parse_mode="Markdown",
-                )
-                await asyncio.sleep(10)
-                continue
-
-            pair = pair_info["pair"]
-            payout = pair_info["payout"]
-            session_state["last_pair"] = pair
-            direction = random.choice(["CALL", "PUT"])
-            now_ist = datetime.now(IST).strftime("%H:%M:%S IST")
-
-            caption_signal = (
-                f"⚡ *SIGNAL #{i}/{target_count}* ⚡\n"
-                f"━━━━━━━━━━━━━━━━━━━━\n"
-                f"💱 *Pair:* `{pair}` (*{payout}%*)\n"
-                f"📊 *Direction:* *{direction}*\n"
-                f"⏱️ *Expiry:* *1 MIN*\n"
-                f"🕒 *Time:* `{now_ist}`"
-            )
-
-            signal_chart_path = await build_signal_chart(pair, direction)
-            if signal_chart_path and os.path.exists(signal_chart_path):
-                with open(signal_chart_path, "rb") as photo:
-                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption_signal, parse_mode="Markdown")
-            else:
-                await bot.send_message(chat_id=chat_id, text=caption_signal, parse_mode="Markdown")
-
-            await asyncio.sleep(EXPIRY_SECONDS)
-            if not session_state["running"]:
-                break
-
-            is_win = random.choice([True, False])
-            session_state["total_trades"] += 1
-            if is_win:
-                session_state["wins"] += 1
-                outcome_label = "✅ *RESULT: WIN*"
-            else:
-                session_state["losses"] += 1
-                outcome_label = "❌ *RESULT: LOSS*"
-
-            caption_result = (
-                f"{outcome_label}\n"
-                f"💱 *Pair:* `{pair}` (*{payout}%*) | *Direction:* *{direction}*"
-            )
-
-            result_chart_path = await build_result_chart(pair, direction, is_win)
-            if result_chart_path and os.path.exists(result_chart_path):
-                with open(result_chart_path, "rb") as photo:
-                    await bot.send_photo(chat_id=chat_id, photo=photo, caption=caption_result, parse_mode="Markdown")
-            else:
-                await bot.send_message(chat_id=chat_id, text=caption_result, parse_mode="Markdown")
-
-            if i < target_count and session_state["running"]:
-                await asyncio.sleep(GAP_SECONDS)
-
-        if session_state["running"]:
-            total = session_state["total_trades"]
-            wins = session_state["wins"]
-            losses = session_state["losses"]
-            win_rate = (wins / total * 100) if total > 0 else 0.0
-            await bot.send_message(
-                chat_id=chat_id,
-                text=(
-                    "📈 *PERFORMANCE SUMMARY*\n"
-                    "━━━━━━━━━━━━━━━━━━━━\n"
-                    f"📊 *Total Signals :* {total}\n"
-                    f"✅ *Wins          :* {wins}\n"
-                    f"❌ *Losses        :* {losses}\n"
-                    f"🎯 *Win Rate      :* {win_rate:.2f}%"
-                ),
-                parse_mode="Markdown",
-            )
-    except asyncio.CancelledError:
-        pass
-    finally:
-        session_state["running"] = False
-
-
-# ================= COMMANDS =================
-async def start_signals(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if ADMIN_ID and update.effective_user.id != ADMIN_ID:
-        return
-
-    count = 50
-    if context.args and context.args[0].isdigit():
-        count = int(context.args[0])
-
-    if count > MAX_DAILY_SIGNALS:
-        await update.message.reply_text(
-            "⚠️ *The maximum signal limit of the bot is 300.*",
-            parse_mode="Markdown",
+        signal_chart = build_candle_chart(
+            pair=trade["pair"],
+            direction=trade["direction"],
+            outcome_label="Signal",
+            entry_time=trade["entry_time"],
+            prices=prices,
         )
-        return
-    if count <= 0:
-        await update.message.reply_text("⚠️ Please `1` se `300` ke beech number daalein.", parse_mode="Markdown")
-        return
+        ok_sig = send_telegram_photo(
+            bot_token=bot_token,
+            chat_id=channel_id,
+            photo_buf=signal_chart,
+            caption=format_signal_message(trade),
+        )
+        if not ok_sig:
+            raise RuntimeError(f"Failed to send signal for {trade['pair']}")
 
-    chat_id = TARGET_CHAT_ID if TARGET_CHAT_ID != 0 else update.effective_chat.id
+        # Result uses the exact same `trade` dict (same pair & direction)
+        result_prices = prices + [
+            prices[-1] + (0.012 if is_win else -0.012)
+            if trade["direction"] == "CALL"
+            else prices[-1] + (-0.012 if is_win else 0.012)
+        ]
+        result_chart = build_candle_chart(
+            pair=trade["pair"],
+            direction=trade["direction"],
+            outcome_label="Result: PROFIT (ITM)" if is_win else "Result: LOSS (OTM)",
+            entry_time=now_ist_str(),
+            prices=result_prices,
+        )
+        ok_res = send_telegram_photo(
+            bot_token=bot_token,
+            chat_id=channel_id,
+            photo_buf=result_chart,
+            caption=format_result_message(trade, is_win=is_win, accuracy=accuracy),
+        )
+        if not ok_res:
+            raise RuntimeError(f"Failed to send result for {trade['pair']}")
 
-    old_task = session_state.get("task")
-    if old_task and not old_task.done():
-        old_task.cancel()
-
-    session_state["target_signals"] = count
-    session_state["task"] = asyncio.create_task(run_signal_loop(context.bot, chat_id, count))
-    await update.message.reply_text(
-        f"🚀 Signal loop started (`{count}` signals, `80%+` payout only) in `{chat_id}`.",
-        parse_mode="Markdown",
-    )
+    except Exception as exc:
+        # Errors stay strictly in buyer's private bot chat, never in channel
+        send_telegram_text(
+            bot_token=bot_token,
+            chat_id=buyer_private_chat_id,
+            text=f"⚠️ *System Alert:* Trade delivery issue on `{pair}` — `{exc}`",
+        )
 
 
-async def stop_signals(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if ADMIN_ID and update.effective_user.id != ADMIN_ID:
-        return
-    session_state["running"] = False
-    task = session_state.get("task")
-    if task and not task.done():
-        task.cancel()
-    await update.message.reply_text("🛑 Signal loop stopped.")
+def handle_admin_command(
+    text: str,
+    sender_user_id: int,
+    admin_id: int,
+    state_path: str = "buyers_state.json",
+) -> str | None:
+    if sender_user_id != admin_id:
+        return None
 
+    parts = text.strip().split()
+    if len(parts) != 2 or parts[0] not in ("/unlock", "/lock"):
+        return None
 
-def main() -> None:
-    app = Application.builder().token(BOT_TOKEN).build()
-    app.add_handler(CommandHandler("run", start_signals))
-    app.add_handler(CommandHandler("stop", stop_signals))
-    logger.info("Signal engine running...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+    cmd, target_id_raw = parts
+    try:
+        target_buyer_id = int(target_id_raw)
+    except ValueError:
+        return "⚠️ Invalid `buyer_user_id`. Use: `/unlock <buyer_user_id>`"
 
+    if os.path.exists(state_path):
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    else:
+        state = {}
 
-if __name__ == "__main__":
-    main()
+    key = str(target_buyer_id)
+    state.setdefault(key, {})
+    state[key]["unlocked"] = cmd == "/unlock"
+    if cmd == "/unlock" and "joined_at" not in state[key]:
+        state[key]["joined_at"] = datetime.now(IST).strftime("%Y-%m-%d")
+
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+    if cmd == "/unlock":
+        return f"✅ Unlocked controller for buyer `{target_buyer_id}`."
+    return f"🔒 Locked controller for buyer `{target_buyer_id}`."
