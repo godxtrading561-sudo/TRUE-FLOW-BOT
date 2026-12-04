@@ -4,7 +4,6 @@ import logging
 import os
 import random
 import signal
-import time
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -18,7 +17,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from telegram import Bot, Update
 from telegram.constants import ParseMode
-from telegram.error import TelegramError, TimedOut
+from telegram.error import TelegramError
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 try:
@@ -621,3 +620,5 @@ async def run_safe_loop(bot: Bot) -> None:
         except asyncio.TimeoutError:
             continue
         except asyncio.CancelledError:
+            break
+   
