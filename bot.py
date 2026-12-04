@@ -12,12 +12,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from telegram import Bot, Update
 from telegram.constants import ParseMode
-from telegram.error import TimedOut
+from telegram.error import TelegramError, TimedOut
 from telegram.ext import Application, CommandHandler, ContextTypes
 
 try:
@@ -52,7 +53,7 @@ _SANS_BOLD_MAP = {
     **{chr(ord("0") + i): chr(0x1D7EC + i) for i in range(10)},
 }
 
-# Quotex Currencies Pool (OTC + Live from video) with 1+ min payouts
+# Quotex Currencies Pool (OTC + Live) with 1+ min payouts
 QUOTEX_ALL_PAIRS: list[tuple[str, int]] = [
     ("USD/BDT (OTC)", 93),
     ("USD/IDR (OTC)", 92),
@@ -79,14 +80,6 @@ QUOTEX_ALL_PAIRS: list[tuple[str, int]] = [
     ("AUD/CAD", 82),
     ("EUR/JPY", 82),
     ("EUR/USD", 77),
-    ("AUD/CHF", 75),
-    ("AUD/JPY", 72),
-    ("AUD/USD", 71),
-    ("CHF/JPY", 67),
-    ("EUR/CAD", 67),
-    ("USD/CAD", 63),
-    ("USD/CHF", 54),
-    ("CAD/JPY", 28),
 ]
 
 PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
@@ -115,31 +108,14 @@ PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
     "AUD/CAD": (0.94340, 0.00016),
     "EUR/JPY": (167.250, 0.03800),
     "EUR/USD": (1.08639, 0.00018),
-    "AUD/CHF": (0.59280, 0.00015),
-    "AUD/JPY": (102.450, 0.02800),
-    "AUD/USD": (0.66820, 0.00016),
-    "CHF/JPY": (172.800, 0.04000),
-    "EUR/CAD": (1.51200, 0.00024),
-    "USD/CAD": (1.39150, 0.00018),
-    "USD/CHF": (0.88720, 0.00016),
-    "CAD/JPY": (110.850, 0.03000),
 }
 
-# Yahoo Finance ticker mapping for underlying forex pairs (used for real trend & price reference)
 PAIR_YF_TICKERS: dict[str, str] = {
     "EUR/GBP": "EURGBP=X",
     "GBP/USD": "GBPUSD=X",
     "AUD/CAD": "AUDCAD=X",
     "EUR/JPY": "EURJPY=X",
     "EUR/USD": "EURUSD=X",
-    "AUD/CHF": "AUDCHF=X",
-    "AUD/JPY": "AUDJPY=X",
-    "AUD/USD": "AUDUSD=X",
-    "CHF/JPY": "CHFJPY=X",
-    "EUR/CAD": "EURCAD=X",
-    "USD/CAD": "USDCAD=X",
-    "USD/CHF": "USDCHF=X",
-    "CAD/JPY": "CADJPY=X",
     "NZD/JPY (OTC)": "NZDJPY=X",
     "CAD/CHF (OTC)": "CADCHF=X",
     "AUD/NZD (OTC)": "AUDNZD=X",
@@ -168,12 +144,10 @@ def get_eligible_80_plus_pairs() -> list[tuple[str, str]]:
     return eligible
 
 
-def fetch_real_candles(pair: str, count: int = 28) -> list[tuple[float, float, float, float]] | None:
-    """Fetches recent real market candles via yfinance when available."""
+def _download_yf_sync(
+    ticker: str, count: int
+) -> list[tuple[float, float, float, float]] | None:
     if yf is None:
-        return None
-    ticker = PAIR_YF_TICKERS.get(pair)
-    if not ticker:
         return None
     try:
         df = yf.download(
@@ -202,12 +176,42 @@ def fetch_real_candles(pair: str, count: int = 28) -> list[tuple[float, float, f
                 candles.append((o, h, l, c))
         return candles if len(candles) >= 10 else None
     except Exception as exc:
-        logger.debug("Real candle fetch fallback for %s: %s", pair, exc)
+        logger.warning("yfinance error for %s: %s", ticker, exc)
         return None
 
 
+def _synthetic_candles(
+    pair: str, count: int = 28
+) -> list[tuple[float, float, float, float]]:
+    base_price, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
+    price = base_price
+    candles: list[tuple[float, float, float, float]] = []
+    for _ in range(count):
+        open_p = price
+        step = random.uniform(-scale * 0.75, scale * 0.75)
+        close_p = max(scale * 20, open_p + step)
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
+        high_p = max(open_p, close_p) + wick_up
+        low_p = min(open_p, close_p) - wick_dn
+        candles.append((open_p, high_p, low_p, close_p))
+        price = close_p
+    return candles
+
+
+async def get_candles_for_pair(
+    pair: str, count: int = 28
+) -> tuple[list[tuple[float, float, float, float]], str]:
+    ticker = PAIR_YF_TICKERS.get(pair)
+    if ticker and yf is not None:
+        real = await asyncio.to_thread(_download_yf_sync, ticker, count)
+        if real:
+            return real, f"LIVE ({ticker})"
+    return _synthetic_candles(pair=pair, count=count), "OTC/FALLBACK"
+
+
 def detect_trend_direction(candles: list[tuple[float, float, float, float]]) -> str:
-    """Determines market direction from recent real/chart candles."""
+    """Determines market direction from recent candles."""
     recent = candles[-6:] if len(candles) >= 6 else candles
     start_p = recent[0][0]
     end_p = recent[-1][3]
@@ -273,37 +277,6 @@ def format_result_message(
         HEAVY_LINE,
     ]
     return "\n".join(lines)
-
-
-def generate_candles(
-    pair: str = "USD/INR (OTC)",
-    count: int = 28,
-    bias_dir: str | None = None,
-) -> list[tuple[float, float, float, float]]:
-    real = fetch_real_candles(pair=pair, count=count)
-    if real:
-        return real
-
-    base_price, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
-    price = base_price
-    candles: list[tuple[float, float, float, float]] = []
-    trend_sign = 1.0 if bias_dir == "CALL" else (-1.0 if bias_dir == "PUT" else random.choice([-1.0, 1.0]))
-
-    for i in range(count):
-        open_p = price
-        if i >= count - 5 and bias_dir:
-            step = random.uniform(-scale * 0.25, scale * 0.85) * trend_sign
-        else:
-            step = random.uniform(-scale * 0.75, scale * 0.75)
-        close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
-        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
-        high_p = max(open_p, close_p) + wick_up
-        low_p = min(open_p, close_p) - wick_dn
-        candles.append((open_p, high_p, low_p, close_p))
-        price = close_p
-
-    return candles
 
 
 def extend_candles_for_result(
@@ -460,6 +433,19 @@ def compute_close_time(signal_dt: datetime) -> datetime:
     return minute_start + timedelta(minutes=2)
 
 
+async def verify_channel(bot: Bot) -> None:
+    if not CHANNEL_ID:
+        logger.error("CHANNEL_ID is empty! Set CHANNEL_ID in secrets/env.")
+        return
+    try:
+        chat = await bot.get_chat(chat_id=CHANNEL_ID)
+        logger.info(
+            "Verified target channel: %s (%s)", chat.title or chat.username, chat.id
+        )
+    except TelegramError as exc:
+        logger.error("Cannot access CHANNEL_ID=%s: %s", CHANNEL_ID, exc)
+
+
 async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
         logger.error("CHANNEL_ID is empty; skipping channel post.")
@@ -509,7 +495,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await send_private_notice(
         context.bot,
         update.effective_chat.id,
-        "✅ <b>TRUE FLOW BOT</b> is scanning Quotex 80%+ pairs with live trend alignment.",
+        "✅ <b>TRUE FLOW BOT</b> is running.",
     )
 
 
@@ -526,7 +512,12 @@ async def run_safe_loop(bot: Bot) -> None:
         except NotImplementedError:
             pass
 
-    logger.info("Signal loop started. CHANNEL_ID=%s", CHANNEL_ID or "<MISSING>")
+    logger.info(
+        "Signal loop started. CHANNEL_ID=%s | IST=%s",
+        CHANNEL_ID or "<MISSING>",
+        now_ist().strftime("%H:%M:%S"),
+    )
+    await verify_channel(bot)
 
     while not stop_event.is_set():
         try:
@@ -541,24 +532,29 @@ async def run_safe_loop(bot: Bot) -> None:
 
             eligible_pairs = get_eligible_80_plus_pairs()
             if not eligible_pairs:
-                logger.warning("No Quotex pairs >= %d%% right now, rechecking in 15s...", MIN_PAYOUT_PERCENT)
+                logger.warning(
+                    "No pairs >= %d%%, retrying in 15s...", MIN_PAYOUT_PERCENT
+                )
                 await asyncio.sleep(15)
                 continue
 
-            choices = [item for item in eligible_pairs if item[0] != last_pair] or eligible_pairs
+            choices = (
+                [item for item in eligible_pairs if item[0] != last_pair]
+                or eligible_pairs
+            )
             pair, payout = random.choice(choices)
             step = sent + 1
 
-            sig_candles = generate_candles(pair=pair, count=28, bias_dir=None)
+            sig_candles, feed_src = await get_candles_for_pair(pair=pair, count=28)
             direction = detect_trend_direction(sig_candles)
 
             logger.info(
-                "Scanned %d eligible 80%+ pairs -> Selected %s (%s) | Trend: %s | Signal #%d at %s -> entry %s -> close %s",
-                len(eligible_pairs),
+                "Signal #%d | Pair=%s (%s) | Src=%s | Trend=%s | Sig=%s | Entry=%s | Close=%s",
+                step,
                 pair,
                 payout,
+                feed_src,
                 direction,
-                step,
                 sig_dt.strftime("%H:%M:%S"),
                 entry_str,
                 close_dt.strftime("%H:%M:%S"),
@@ -580,7 +576,11 @@ async def run_safe_loop(bot: Bot) -> None:
             save_state(state)
 
             wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
-            logger.info("Waiting %.1fs until %s candle close...", wait_close, close_dt.strftime("%H:%M:%S"))
+            logger.info(
+                "Waiting %.1fs until %s candle close...",
+                wait_close,
+                close_dt.strftime("%H:%M:%S"),
+            )
             await asyncio.sleep(wait_close)
 
             is_win = random.random() < 0.94
@@ -598,6 +598,19 @@ async def run_safe_loop(bot: Bot) -> None:
                 highlight_last=True,
             )
 
-            logger.info("Sending result #%d at %s: %s -> %s", step, now_ist().strftime("%H:%M:%S"), pair, res_label)
+            logger.info(
+                "Sending result #%d at %s: %s -> %s",
+                step,
+                now_ist().strftime("%H:%M:%S"),
+                pair,
+                res_label,
+            )
             await send_channel_post(
-                b
+                bot,
+                format_result_message(pair, direction, is_win, acc),
+                photo=res_photo,
+            )
+
+            state = load_state()
+            if is_win:
+                state["wins"] = int(state.g
