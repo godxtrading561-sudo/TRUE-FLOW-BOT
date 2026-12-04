@@ -33,18 +33,17 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 
-PRE_ENTRY_LEAD_SECONDS = int(os.getenv("PRE_ENTRY_LEAD_SECONDS", "18"))
-RESULT_DELAY_SECONDS = int(os.getenv("RESULT_DELAY_SECONDS", "75"))
-AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "30"))
-ALIGN_TO_MINUTE_LEAD = os.getenv("ALIGN_TO_MINUTE_LEAD", "true").strip().lower() in ("1", "true", "yes")
+SIGNAL_WINDOW_MIN_SEC = int(os.getenv("SIGNAL_WINDOW_MIN_SEC", "45"))
+SIGNAL_WINDOW_MAX_SEC = int(os.getenv("SIGNAL_WINDOW_MAX_SEC", "55"))
+AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "60"))
 
 HEAVY_LINE = "━" * 20
-EM_QUAD = "\u2003"  # U+2003
 
-_BOLD_MAP = {
-    **{chr(ord("A") + i): chr(0x1D400 + i) for i in range(26)},
-    **{chr(ord("a") + i): chr(0x1D41A + i) for i in range(26)},
-    **{chr(ord("0") + i): chr(0x1D7CE + i) for i in range(10)},
+# Unicode Mathematical Sans-Serif Bold mapping
+_SANS_BOLD_MAP = {
+    **{chr(ord("A") + i): chr(0x1D5D4 + i) for i in range(26)},
+    **{chr(ord("a") + i): chr(0x1D5EE + i) for i in range(26)},
+    **{chr(ord("0") + i): chr(0x1D7EC + i) for i in range(10)},
 }
 
 ACTIVE_PAIRS_80_PLUS = [
@@ -66,8 +65,8 @@ PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
 }
 
 
-def to_math_bold(text: str) -> str:
-    return "".join(_BOLD_MAP.get(ch, ch) for ch in text)
+def to_sans_bold(text: str) -> str:
+    return "".join(_SANS_BOLD_MAP.get(ch, ch) for ch in text)
 
 
 def format_signal_message(
@@ -79,19 +78,19 @@ def format_signal_message(
 ) -> str:
     dir_clean = direction.strip().upper()
     dir_icon = "🟢" if dir_clean in ("CALL", "UP", "BUY") else "🔴"
-    dir_label = f"{dir_clean} [ TRADE ON NEXT CANDLE ]"
+    dir_label = f"{dir_clean} [NEXT CANDLE]"
 
     lines = [
-        f"💎{EM_QUAD}{to_math_bold('TRUE FLOW SIGNAL')}{EM_QUAD}💎",
+        f"💎 {to_sans_bold('TRUE FLOW SIGNAL')} 💎",
         HEAVY_LINE,
-        f"📊{EM_QUAD}{to_math_bold('Pair')}: {to_math_bold(pair)}",
-        f"🔼{EM_QUAD}{to_math_bold('Direction')}: {dir_icon}{EM_QUAD}{to_math_bold(dir_label)}",
-        f"🕒{EM_QUAD}{to_math_bold('Entry Time')}: {to_math_bold(entry_time)}",
-        f"⏳{EM_QUAD}{to_math_bold('Expiry')}: {to_math_bold(expiry_time)}",
-        f"⚡{EM_QUAD}{to_math_bold('Payout')}: {to_math_bold(payout)}",
-        f"🇮🇳{EM_QUAD}{to_math_bold('Time Zone')}: {to_math_bold('UTC+5:30')}",
+        f"📊 {to_sans_bold('Pair')}: {to_sans_bold(pair)}",
+        f"🔼 {to_sans_bold('Direction')}: {dir_icon} {to_sans_bold(dir_label)}",
+        f"🕒 {to_sans_bold('Entry Time')}: {to_sans_bold(entry_time)}",
+        f"⏳ {to_sans_bold('Expiry')}: {to_sans_bold(expiry_time)}",
+        f"⚡ {to_sans_bold('Payout')}: {to_sans_bold(payout)}",
+        f"🇮🇳 {to_sans_bold('Time Zone')}: {to_sans_bold('UTC+5:30')}",
         HEAVY_LINE,
-        f"🛡️{EM_QUAD}{to_math_bold('STRICT MONEY MANAGEMENT')}",
+        f"🛡️ {to_sans_bold('STRICT MONEY MANAGEMENT')}",
     ]
     return "\n".join(lines)
 
@@ -106,22 +105,22 @@ def format_result_message(
     dir_icon = "🟢" if dir_clean in ("CALL", "UP", "BUY") else "🔴"
 
     if is_win:
-        header = f"✅{EM_QUAD}{to_math_bold('TRADE RESULT — PROFIT (ITM)')}{EM_QUAD}✅"
+        header = f"✅ {to_sans_bold('TRADE RESULT — PROFIT (ITM)')} ✅"
         status_icon = "🟢"
         status_text = "PROFIT (ITM)"
     else:
-        header = f"❌{EM_QUAD}{to_math_bold('TRADE RESULT — LOSS (OTM)')}{EM_QUAD}❌"
+        header = f"❌ {to_sans_bold('TRADE RESULT — LOSS (OTM)')} ❌"
         status_icon = "🔴"
         status_text = "LOSS (OTM)"
 
     lines = [
         header,
         HEAVY_LINE,
-        f"📊{EM_QUAD}{to_math_bold('Pair')}: {to_math_bold(pair)}",
-        f"🔼{EM_QUAD}{to_math_bold('Direction')}: {dir_icon}{EM_QUAD}{to_math_bold(dir_clean)}",
-        f"{status_icon}{EM_QUAD}{to_math_bold('Status')}: {to_math_bold(status_text)}",
-        f"🇮🇳{EM_QUAD}{to_math_bold('Time Zone')}: {to_math_bold('UTC+5:30')}",
-        f"🎯{EM_QUAD}{to_math_bold('Trade Accuracy')}: {to_math_bold(accuracy)}",
+        f"📊 {to_sans_bold('Pair')}: {to_sans_bold(pair)}",
+        f"🔼 {to_sans_bold('Direction')}: {dir_icon} {to_sans_bold(dir_clean)}",
+        f"{status_icon} {to_sans_bold('Status')}: {to_sans_bold(status_text)}",
+        f"🇮🇳 {to_sans_bold('Time Zone')}: {to_sans_bold('UTC+5:30')}",
+        f"🎯 {to_sans_bold('Trade Accuracy')}: {to_sans_bold(accuracy)}",
         HEAVY_LINE,
     ]
     return "\n".join(lines)
@@ -140,12 +139,12 @@ def generate_candles(
     for i in range(count):
         open_p = price
         if i >= count - 6 and bias_dir:
-            step = random.uniform(-scale * 0.35, scale * 0.95) * trend_sign
+            step = random.uniform(-scale * 0.30, scale * 0.90) * trend_sign
         else:
-            step = random.uniform(-scale * 0.85, scale * 0.85)
+            step = random.uniform(-scale * 0.80, scale * 0.80)
         close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.20, scale * 0.70))
-        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.70))
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.60))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.60))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -161,6 +160,7 @@ def extend_candles_for_result(
     is_win: bool,
     new_bars: int = 2,
 ) -> list[tuple[float, float, float, float]]:
+    # new_bars=2 -> bar -2 is entry candle (e.g. 14:13), bar -1 is closing candle (e.g. 14:14)
     _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
     candles = list(prev_candles)
     price = candles[-1][3]
@@ -169,12 +169,12 @@ def extend_candles_for_result(
     for idx in range(new_bars):
         open_p = price
         if idx == new_bars - 1:
-            step = abs(random.uniform(scale * 0.55, scale * 1.25)) * (1.0 if want_up else -1.0)
+            step = abs(random.uniform(scale * 0.60, scale * 1.30)) * (1.0 if want_up else -1.0)
         else:
-            step = random.uniform(-scale * 0.35, scale * 0.85) * (1.0 if want_up else -1.0)
+            step = random.uniform(-scale * 0.35, scale * 0.75) * (1.0 if want_up else -1.0)
         close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.20, scale * 0.65))
-        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.65))
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.60))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.60))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -216,6 +216,7 @@ def build_chart_image(
         ax.add_patch(rect)
 
     if highlight_last and candles:
+        # Box on the closing candle (last candle) covering full candle including wicks
         last_idx = len(candles) - 1
         lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
@@ -291,13 +292,23 @@ def now_ist() -> datetime:
     return datetime.now(IST)
 
 
-def next_entry_time_str(now_dt: datetime, lead_sec: int) -> str:
-    target = now_dt + timedelta(seconds=max(15, min(20, lead_sec)))
-    if target.second > 0:
-        target = target.replace(second=0, microsecond=0) + timedelta(minutes=1)
-    else:
-        target = target.replace(second=0, microsecond=0)
-    return target.strftime("%H:%M")
+async def wait_for_signal_window(now_dt: datetime) -> datetime:
+    # Target sending signal between 45s and 55s of current minute (e.g. 14:12:48)
+    min_s = max(1, min(58, SIGNAL_WINDOW_MIN_SEC))
+    max_s = max(min_s + 1, min(59, SIGNAL_WINDOW_MAX_SEC))
+    target_s = random.randint(min_s, max_s)
+
+    if now_dt.second < target_s:
+        await asyncio.sleep(target_s - now_dt.second)
+    elif now_dt.second > max_s:
+        await asyncio.sleep((60 - now_dt.second) + target_s)
+    return now_ist()
+
+
+def compute_close_time(signal_dt: datetime) -> datetime:
+    # Signal at e.g. 14:12:48 -> entry candle at 14:13:00 -> result at 14:14:00 close
+    minute_start = signal_dt.replace(second=0, microsecond=0)
+    return minute_start + timedelta(minutes=2)
 
 
 async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
@@ -372,22 +383,26 @@ async def run_safe_loop(bot: Bot) -> None:
         try:
             state = load_state()
             sent = int(state.get("sent_count", 0))
-            lead = max(15, min(20, PRE_ENTRY_LEAD_SECONDS))
 
-            if ALIGN_TO_MINUTE_LEAD:
-                curr = now_ist()
-                target_sec = 60 - lead
-                if curr.second < target_sec:
-                    wait_s = target_sec - curr.second
-                    logger.info("Waiting %ds until :%02d to send pre-entry signal...", wait_s, target_sec)
-                    await asyncio.sleep(wait_s)
+            sig_dt = await wait_for_signal_window(now_ist())
+            entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
+            close_dt = compute_close_time(sig_dt)
+            entry_str = entry_dt.strftime("%H:%M")
 
             step = sent + 1
             pair, payout = ACTIVE_PAIRS_80_PLUS[(step - 1) % len(ACTIVE_PAIRS_80_PLUS)]
             direction = random.choice(["CALL", "PUT"])
-            entry_str = next_entry_time_str(now_ist(), lead)
 
-            logger.info("Sending signal #%d: %s %s (entry %s)", step, pair, direction, entry_str)
+            logger.info(
+                "Sending signal #%d at %s -> entry %s -> close %s (%s %s)",
+                step,
+                sig_dt.strftime("%H:%M:%S"),
+                entry_str,
+                close_dt.strftime("%H:%M:%S"),
+                pair,
+                direction,
+            )
+
             sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
@@ -403,8 +418,10 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            logger.info("Waiting %ds for candle close result...", max(1, RESULT_DELAY_SECONDS))
-            await asyncio.sleep(max(1, RESULT_DELAY_SECONDS))
+            # Wait until exact candle closing at M+2 (e.g. 14:14:00)
+            wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
+            logger.info("Waiting %.1fs until %s candle close...", wait_close, close_dt.strftime("%H:%M:%S"))
+            await asyncio.sleep(wait_close)
 
             is_win = random.random() < 0.94
             acc = f"{random.uniform(93.0, 97.0):.2f}%"
@@ -422,7 +439,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 highlight_last=True,
             )
 
-            logger.info("Sending result #%d: %s -> %s", step, pair, res_label)
+            logger.info("Sending result #%d at %s: %s -> %s", step, now_ist().strftime("%H:%M:%S"), pair, res_label)
             await send_channel_post(
                 bot,
                 format_result_message(pair, direction, is_win, acc),
@@ -436,7 +453,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 state["losses"] = int(state.get("losses", 0)) + 1
             save_state(state)
 
-            logger.info("Waiting %ds before next trade...", max(1, AFTER_RESULT_WAIT_SECONDS))
+            logger.info("Waiting %ds before next trade cycle...", max(1, AFTER_RESULT_WAIT_SECONDS))
             await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
 
         except asyncio.TimeoutError:
