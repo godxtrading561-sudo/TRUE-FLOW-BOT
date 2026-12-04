@@ -57,4 +57,4 @@ jobs:
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
         shell: bash
-        run: python bot.py
+        run: python -u bot.py
