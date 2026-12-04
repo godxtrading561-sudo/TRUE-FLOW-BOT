@@ -138,13 +138,13 @@ def generate_candles(
 
     for i in range(count):
         open_p = price
-        if i >= count - 6 and bias_dir:
-            step = random.uniform(-scale * 0.30, scale * 0.90) * trend_sign
+        if i >= count - 5 and bias_dir:
+            step = random.uniform(-scale * 0.25, scale * 0.85) * trend_sign
         else:
-            step = random.uniform(-scale * 0.80, scale * 0.80)
+            step = random.uniform(-scale * 0.75, scale * 0.75)
         close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.15, scale * 0.60))
-        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.60))
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -158,28 +158,19 @@ def extend_candles_for_result(
     prev_candles: list[tuple[float, float, float, float]],
     direction: str,
     is_win: bool,
-    new_bars: int = 2,
 ) -> list[tuple[float, float, float, float]]:
-    # new_bars=2 -> bar -2 is entry candle (e.g. 14:13), bar -1 is closing candle (e.g. 14:14)
+    # Add exactly 1 next candle (the trade candle) right after the last signal candle
     _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
     candles = list(prev_candles)
-    price = candles[-1][3]
+    open_p = candles[-1][3]
     want_up = (direction == "CALL") if is_win else (direction != "CALL")
-
-    for idx in range(new_bars):
-        open_p = price
-        if idx == new_bars - 1:
-            step = abs(random.uniform(scale * 0.60, scale * 1.30)) * (1.0 if want_up else -1.0)
-        else:
-            step = random.uniform(-scale * 0.35, scale * 0.75) * (1.0 if want_up else -1.0)
-        close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.15, scale * 0.60))
-        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.60))
-        high_p = max(open_p, close_p) + wick_up
-        low_p = min(open_p, close_p) - wick_dn
-        candles.append((open_p, high_p, low_p, close_p))
-        price = close_p
-
+    step = abs(random.uniform(scale * 0.65, scale * 1.35)) * (1.0 if want_up else -1.0)
+    close_p = max(scale * 20, open_p + step)
+    wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
+    wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
+    high_p = max(open_p, close_p) + wick_up
+    low_p = min(open_p, close_p) - wick_dn
+    candles.append((open_p, high_p, low_p, close_p))
     return candles
 
 
@@ -216,7 +207,7 @@ def build_chart_image(
         ax.add_patch(rect)
 
     if highlight_last and candles:
-        # Box on the closing candle (last candle) covering full candle including wicks
+        # Box strictly on the single added next candle (last index) covering full candle + wicks
         last_idx = len(candles) - 1
         lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
@@ -293,7 +284,6 @@ def now_ist() -> datetime:
 
 
 async def wait_for_signal_window(now_dt: datetime) -> datetime:
-    # Target sending signal between 45s and 55s of current minute (e.g. 14:12:48)
     min_s = max(1, min(58, SIGNAL_WINDOW_MIN_SEC))
     max_s = max(min_s + 1, min(59, SIGNAL_WINDOW_MAX_SEC))
     target_s = random.randint(min_s, max_s)
@@ -418,7 +408,6 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # Wait until exact candle closing at M+2 (e.g. 14:14:00)
             wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
             logger.info("Waiting %.1fs until %s candle close...", wait_close, close_dt.strftime("%H:%M:%S"))
             await asyncio.sleep(wait_close)
@@ -431,7 +420,6 @@ async def run_safe_loop(bot: Bot) -> None:
                 prev_candles=sig_candles,
                 direction=direction,
                 is_win=is_win,
-                new_bars=2,
             )
             res_photo = build_chart_image(
                 f"{pair} — Result: {res_label} ({direction})",
