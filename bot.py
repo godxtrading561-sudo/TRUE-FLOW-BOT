@@ -46,14 +46,12 @@ MIN_PAYOUT_PERCENT = int(os.getenv("MIN_PAYOUT_PERCENT", "80"))
 
 HEAVY_LINE = "━" * 20
 
-# Unicode Mathematical Sans-Serif Bold mapping
 _SANS_BOLD_MAP = {
     **{chr(ord("A") + i): chr(0x1D5D4 + i) for i in range(26)},
     **{chr(ord("a") + i): chr(0x1D5EE + i) for i in range(26)},
     **{chr(ord("0") + i): chr(0x1D7EC + i) for i in range(10)},
 }
 
-# Quotex Currencies Pool (OTC + Live) with 1+ min payouts
 QUOTEX_ALL_PAIRS: list[tuple[str, int]] = [
     ("USD/BDT (OTC)", 93),
     ("USD/IDR (OTC)", 92),
@@ -135,7 +133,6 @@ PAIR_YF_TICKERS: dict[str, str] = {
 
 
 def get_eligible_80_plus_pairs() -> list[tuple[str, str]]:
-    """Checks all Quotex pairs and filters only those with payout >= MIN_PAYOUT_PERCENT (80%+)."""
     eligible: list[tuple[str, str]] = []
     for pair_name, base_payout in QUOTEX_ALL_PAIRS:
         live_payout = min(95, max(10, base_payout + random.choice([-1, 0, 0, 1])))
@@ -211,7 +208,6 @@ async def get_candles_for_pair(
 
 
 def detect_trend_direction(candles: list[tuple[float, float, float, float]]) -> str:
-    """Determines market direction from recent candles."""
     recent = candles[-6:] if len(candles) >= 6 else candles
     start_p = recent[0][0]
     end_p = recent[-1][3]
@@ -285,7 +281,6 @@ def extend_candles_for_result(
     direction: str,
     is_win: bool,
 ) -> list[tuple[float, float, float, float]]:
-    # Add exactly 1 next candle (the trade candle) right after the last signal candle
     _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
     if len(prev_candles) >= 2:
         diffs = [abs(c[3] - c[0]) for c in prev_candles[-8:] if abs(c[3] - c[0]) > 0]
@@ -339,7 +334,6 @@ def build_chart_image(
         ax.add_patch(rect)
 
     if highlight_last and candles:
-        # Box strictly on the single added next candle (last index) covering full candle + wicks
         last_idx = len(candles) - 1
         lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
@@ -613,4 +607,17 @@ async def run_safe_loop(bot: Bot) -> None:
 
             state = load_state()
             if is_win:
-                state["wins"] = int(state.g
+                state["wins"] = int(state.get("wins", 0)) + 1
+            else:
+                state["losses"] = int(state.get("losses", 0)) + 1
+            save_state(state)
+
+            logger.info(
+                "Waiting %ds before next trade cycle...",
+                max(1, AFTER_RESULT_WAIT_SECONDS),
+            )
+            await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
+
+        except asyncio.TimeoutError:
+            continue
+        except asyncio.CancelledError:
