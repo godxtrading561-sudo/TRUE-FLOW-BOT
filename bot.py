@@ -127,10 +127,12 @@ def generate_candles(
         step = random.uniform(-0.00045, 0.00045)
         if i >= count - 3 and bias_dir:
             want_up = (bias_dir == "CALL") if (is_win is None or is_win) else (bias_dir != "CALL")
-            step = abs(random.uniform(0.00015, 0.00055)) * (1.0 if want_up else -1.0)
+            step = abs(random.uniform(0.00018, 0.00060)) * (1.0 if want_up else -1.0)
         close_p = max(0.50000, open_p + step)
-        high_p = max(open_p, close_p) + abs(random.uniform(0.00005, 0.00030))
-        low_p = min(open_p, close_p) - abs(random.uniform(0.00005, 0.00030))
+        wick_up = abs(random.uniform(0.00018, 0.00045))
+        wick_dn = abs(random.uniform(0.00018, 0.00045))
+        high_p = max(open_p, close_p) + wick_up
+        low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
         price = close_p
     return candles
@@ -146,34 +148,49 @@ def build_chart_image(
     fig.patch.set_facecolor(bg)
     ax.set_facecolor(bg)
 
+    all_lows = [c[2] for c in candles]
+    all_highs = [c[1] for c in candles]
+    span = max(max(all_highs) - min(all_lows), 0.0002)
+    ax.set_ylim(min(all_lows) - span * 0.08, max(all_highs) + span * 0.08)
+    ax.set_xlim(-1.0, len(candles))
+
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         color = "#22c55e" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=color, linewidth=1.3)
+        ax.plot([idx, idx], [l, h], color=color, linewidth=1.4, zorder=2)
         body_low = min(o, c)
-        body_h = max(abs(c - o), 0.00003)
-        rect = Rectangle((idx - 0.30, body_low), 0.60, body_h, facecolor=color, edgecolor=color)
+        body_h = max(abs(c - o), 0.00004)
+        rect = Rectangle(
+            (idx - 0.30, body_low),
+            0.60,
+            body_h,
+            facecolor=color,
+            edgecolor=color,
+            zorder=3,
+        )
         ax.add_patch(rect)
 
     if highlight_last and candles:
         last_idx = len(candles) - 1
         lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
-        # Green candle -> Red box; Red candle -> Green box (no blue box anywhere)
+        # Opposite color box: Green candle -> Red box; Red candle -> Green box
         box_color = "#ef4444" if last_is_green else "#22c55e"
 
-        y_min, y_max = ax.get_ylim()
-        pad_y = max((y_max - y_min) * 0.012, 0.00003)
+        pad_y = max(span * 0.015, 0.00004)
         full_bot = ll - pad_y
         full_top = lh + pad_y
+        full_height = max(full_top - full_bot, 0.00012)
+
         last_rect = Rectangle(
-            (last_idx - 0.46, full_bot),
-            0.92,
-            max(full_top - full_bot, 0.00008),
+            (last_idx - 0.48, full_bot),
+            0.96,
+            full_height,
             fill=False,
+            linestyle="-",
             edgecolor=box_color,
-            linewidth=2.8,
-            zorder=5,
+            linewidth=3.0,
+            zorder=6,
         )
         ax.add_patch(last_rect)
 
@@ -239,16 +256,31 @@ def compute_pacing() -> tuple[int, int]:
 async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
         return
-    if photo is not None:
-        photo.seek(0)
-        await bot.send_photo(
-            chat_id=CHANNEL_ID,
-            photo=photo,
-            caption=text,
-            parse_mode=ParseMode.HTML,
-        )
-    else:
-        await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
+
+    for attempt in range(1, 4):
+        try:
+            if photo is not None:
+                photo.seek(0)
+                await bot.send_photo(
+                    chat_id=CHANNEL_ID,
+                    photo=photo,
+                    caption=text,
+                    parse_mode=ParseMode.HTML,
+                )
+            else:
+                await bot.send_message(
+                    chat_id=CHANNEL_ID,
+                    text=text,
+                    parse_mode=ParseMode.HTML,
+                )
+            return
+        except Exception as exc:
+            logger.warning("Channel post attempt %d failed: %s", attempt, exc)
+            if attempt < 3:
+                await asyncio.sleep(3 * attempt)
+
+    # Fallback to text message if photo upload keeps failing
+    await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
 
 
 async def send_private_notice(bot: Bot, chat_id: int, text: str) -> None:
@@ -314,11 +346,11 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # 2) Wait for expiry and send result with bold box around full last candle
+            # 2) Wait for expiry and strictly send result before next trade
             await asyncio.sleep(res_delay)
 
-            is_win = random.random() < 0.80
-            acc = f"{random.uniform(80.5, 94.0):.2f}%"
+            is_win = random.random() < 0.92
+            acc = f"{random.uniform(91.5, 95.8):.2f}%"
             res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
             res_candles = generate_candles(count=28, bias_dir=direction, is_win=is_win)
             res_photo = build_chart_image(
