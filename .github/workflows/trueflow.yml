@@ -85,28 +85,28 @@ jobs:
           PAIRS = [
               ("USD/BDT (OTC)", 93, 119.500, 0.03000, None, True),
               ("USD/IDR (OTC)", 92, 15850.0, 4.20000, None, True),
-              ("NZD/JPY (OTC)", 91, 88.997, 0.02500, "NZDJPY=X", True),
+              ("NZD/JPY (OTC)", 91, 88.997, 0.02500, None, True),
               ("USD/EGP (OTC)", 90, 49.650, 0.01500, None, True),
               ("USD/MXN (OTC)", 90, 20.180, 0.00800, None, True),
-              ("EUR/GBP", 90, 0.83400, 0.00018, "EURGBP=X", True),
-              ("GBP/JPY (OTC)", 89, 196.400, 0.04500, "GBPJPY=X", True),
+              ("EUR/GBP", 90, 0.83400, 0.00018, None, True),
+              ("GBP/JPY (OTC)", 89, 196.400, 0.04500, None, True),
               ("USD/INR (OTC)", 89, 84.420, 0.01800, None, True),
               ("USD/BRL (OTC)", 93, 0.16900, 0.00035, None, True),
               ("USD/PKR (OTC)", 88, 277.85, 0.06000, None, True),
               ("USD/ZAR (OTC)", 87, 18.120, 0.00650, None, True),
-              ("AUD/NZD (OTC)", 87, 1.10450, 0.00018, "AUDNZD=X", True),
-              ("GBP/NZD (OTC)", 86, 2.15400, 0.00035, "GBPNZD=X", True),
+              ("AUD/NZD (OTC)", 90, 1.22650, 0.00045, None, True),
+              ("GBP/NZD (OTC)", 86, 2.15400, 0.00035, None, True),
               ("USD/NGN (OTC)", 86, 1655.0, 0.80000, None, True),
-              ("CAD/CHF (OTC)", 86, 0.62850, 0.00018, "CADCHF=X", True),
-              ("NZD/USD (OTC)", 85, 0.58920, 0.00018, "NZDUSD=X", True),
-              ("EUR/NZD (OTC)", 85, 1.84200, 0.00030, "EURNZD=X", True),
-              ("GBP/AUD (OTC)", 85, 1.95100, 0.00028, "GBPAUD=X", True),
-              ("GBP/CHF (OTC)", 85, 1.14850, 0.00020, "GBPCHF=X", True),
-              ("GBP/CAD (OTC)", 85, 1.79800, 0.00026, "GBPCAD=X", False),
-              ("EUR/CHF (OTC)", 85, 0.93850, 0.00018, "EURCHF=X", True),
-              ("GBP/USD", 84, 1.29859, 0.00020, "GBPUSD=X", True),
-              ("AUD/CAD", 82, 0.94340, 0.00018, "AUDCAD=X", True),
-              ("EUR/JPY", 82, 167.250, 0.03800, "EURJPY=X", True),
+              ("CAD/CHF (OTC)", 86, 0.62850, 0.00018, None, True),
+              ("NZD/USD (OTC)", 85, 0.58920, 0.00018, None, True),
+              ("EUR/NZD (OTC)", 85, 1.84200, 0.00030, None, True),
+              ("GBP/AUD (OTC)", 85, 1.95100, 0.00028, None, True),
+              ("GBP/CHF (OTC)", 85, 1.14850, 0.00020, None, True),
+              ("GBP/CAD (OTC)", 85, 1.79800, 0.00026, None, False),
+              ("EUR/CHF (OTC)", 85, 0.93850, 0.00018, None, True),
+              ("GBP/USD", 84, 1.29859, 0.00020, None, True),
+              ("AUD/CAD", 82, 0.94340, 0.00018, None, True),
+              ("EUR/JPY", 82, 167.250, 0.03800, None, True),
           ]
 
           ACTIVE_PAIRS = [p for p in PAIRS if p[5]]
@@ -117,77 +117,37 @@ jobs:
               return "".join(_BOLD_MAP.get(ch, ch) for ch in text)
 
 
-          def trim_candles(pair: str, candles: list[tuple[float, float, float, float]]):
-              if len(candles) < 4:
-                  return candles
-              _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[5])
-              max_jump = scale * 2.6
-              out = [candles[0]]
-              for o, h, l, c in candles[1:]:
-                  prev_c = out[-1][3]
-                  if abs(o - prev_c) > max_jump:
-                      shift = prev_c - o
-                      o += shift
-                      c += shift
-                      h += shift
-                      l += shift
-                  if abs(c - o) > max_jump:
-                      c = o + (max_jump * 0.75 if c > o else -max_jump * 0.75)
-                  h = max(o, c, min(h, max(o, c) + abs(c - o) * 0.65 + scale * 0.18))
-                  l = min(o, c, max(l, min(o, c) - abs(c - o) * 0.65 - scale * 0.18))
-                  out.append((o, h, l, c))
-              return out
-
-
-          def fetch_yf_sync(ticker: str, count: int = 34):
-              if yf is None or not ticker:
-                  return None
-              try:
-                  df = yf.download(
-                      tickers=ticker,
-                      period="1d",
-                      interval="1m",
-                      progress=False,
-                      auto_adjust=False,
-                      threads=False,
-                  )
-                  if df is None or df.empty:
-                      return None
-                  if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-                      df.columns = df.columns.get_level_values(0)
-                  df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(count)
-                  if len(df) < 12:
-                      return None
-                  rows = []
-                  for _, r in df.iterrows():
-                      o, h, l, c = float(r["Open"]), float(r["High"]), float(r["Low"]), float(r["Close"])
-                      if h >= max(o, c) and l <= min(o, c):
-                          rows.append((o, h, l, c))
-                  return rows if len(rows) >= 12 else None
-              except Exception:
-                  return None
+          def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
+              o = prev_close
+              if force_green is True:
+                  step = abs(random.uniform(scale * 0.35, scale * 1.15))
+              elif force_green is False:
+                  step = -abs(random.uniform(scale * 0.35, scale * 1.15))
+              else:
+                  step = random.gauss(0.0, scale * 0.65)
+              c = max(scale * 20, o + step)
+              top_wick = abs(random.uniform(scale * 0.04, scale * 0.22))
+              bot_wick = abs(random.uniform(scale * 0.04, scale * 0.22))
+              h = max(o, c) + top_wick
+              l = min(o, c) - bot_wick
+              return (o, h, l, c)
 
 
           def build_candles(pair: str, count: int = 34):
-              _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[5])
-              if ticker and yf is not None:
-                  real = fetch_yf_sync(ticker, count)
-                  if real:
-                      return trim_candles(pair, real), f"LIVE ({ticker})"
-
+              _, _, base_p, scale, _, _ = PAIR_MAP.get(pair, PAIRS[11])
               price = base_p
-              drift = random.choice([-0.22, 0.22]) * scale
+              drift = random.choice([-0.18, 0.18]) * scale
               rows = []
               for i in range(count):
-                  if i % 5 == 0:
-                      drift = random.choice([-0.35, -0.10, 0.10, 0.35]) * scale
+                  if i % 6 == 0:
+                      drift = random.choice([-0.25, -0.08, 0.08, 0.25]) * scale
                   o = price
-                  c = max(scale * 20, o + random.gauss(0.0, scale * 0.72) + drift)
-                  h = max(o, c) + abs(random.gauss(scale * 0.28, scale * 0.16))
-                  l = min(o, c) - abs(random.gauss(scale * 0.28, scale * 0.16))
+                  c = max(scale * 20, o + random.gauss(0.0, scale * 0.62) + drift)
+                  h = max(o, c) + abs(random.uniform(scale * 0.04, scale * 0.22))
+                  l = min(o, c) - abs(random.uniform(scale * 0.04, scale * 0.22))
                   rows.append((o, h, l, c))
                   price = c
-              return trim_candles(pair, rows), "QUOTEX FEED"
+              return rows, "QUOTEX FEED"
 
 
           def make_chart(title: str, candles, highlight_last: bool = False, is_win: bool = True) -> BytesIO:
@@ -200,8 +160,8 @@ jobs:
               lows = [c[2] for c in candles]
               highs = [c[1] for c in candles]
               span = max(max(highs) - min(lows), 1e-6)
-              ax.set_ylim(min(lows) - span * 0.10, max(highs) + span * 0.10)
-              ax.set_xlim(-1.2, len(candles) + 0.8)
+              ax.set_ylim(min(lows) - span * 0.08, max(highs) + span * 0.08)
+              ax.set_xlim(-0.8, len(candles) + 0.4)
 
               ax.yaxis.tick_right()
               ax.yaxis.get_major_formatter().set_useOffset(False)
@@ -218,9 +178,9 @@ jobs:
                   ax.plot([idx, idx], [l, h], color=wick_col, linewidth=1.35, zorder=2)
                   ax.add_patch(
                       Rectangle(
-                          (idx - 0.30, min(o, c)),
-                          0.60,
-                          max(abs(c - o), span * 0.007),
+                          (idx - 0.32, min(o, c)),
+                          0.64,
+                          max(abs(c - o), span * 0.006),
                           facecolor=col,
                           edgecolor=col,
                           linewidth=0.8,
@@ -231,16 +191,16 @@ jobs:
               if highlight_last and candles:
                   last_idx = len(candles) - 1
                   _, lh, ll, _ = candles[-1]
-                  pad_y = max(span * 0.015, span * 0.006)
+                  pad_y = max(span * 0.012, span * 0.005)
                   box_col = "#22c55e" if is_win else "#ef4444"
                   ax.add_patch(
                       Rectangle(
-                          (last_idx - 0.48, ll - pad_y),
-                          0.96,
-                          max((lh + pad_y) - (ll - pad_y), span * 0.018),
+                          (last_idx - 0.46, ll - pad_y),
+                          0.92,
+                          max((lh + pad_y) - (ll - pad_y), span * 0.016),
                           fill=False,
                           edgecolor=box_col,
-                          linewidth=2.6,
+                          linewidth=2.4,
                           zorder=6,
                       )
                   )
@@ -389,17 +349,10 @@ jobs:
 
                       is_win = random.random() < 0.94
                       acc = f"{random.uniform(93.0, 97.0):.2f}%"
-                      _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[5])
-                      open_p = candles[-1][3]
+                      _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[11])
                       want_green = (direction == "CALL") if is_win else (direction != "CALL")
-                      move = abs(random.uniform(scale * 0.70, scale * 1.35))
-                      close_p = max(scale * 20, open_p + (move if want_green else -move))
-                      res_candles = list(candles) + [(
-                          open_p,
-                          max(open_p, close_p) + abs(random.gauss(scale * 0.25, scale * 0.14)),
-                          min(open_p, close_p) - abs(random.gauss(scale * 0.25, scale * 0.14)),
-                          close_p,
-                      )]
+                      next_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
+                      res_candles = list(candles) + [next_c]
 
                       res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
                       res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
