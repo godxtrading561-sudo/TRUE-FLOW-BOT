@@ -78,7 +78,7 @@ def format_signal_message(
 ) -> str:
     dir_clean = direction.strip().upper()
     dir_icon = "🟢" if dir_clean in ("CALL", "UP", "BUY") else "🔴"
-    dir_label = f"{dir_clean} [ NEXT TRADE ]"
+    dir_label = f"{dir_clean} [ TRADE ON NEXT CANDLE ]"
 
     lines = [
         f"💎{EM_QUAD}{to_math_bold('TRUE FLOW SIGNAL')}{EM_QUAD}💎",
@@ -130,27 +130,50 @@ def generate_candles(
     pair: str = "EUR/USD OTC",
     count: int = 28,
     bias_dir: str | None = None,
-    is_win: bool | None = None,
 ) -> list[tuple[float, float, float, float]]:
     base_price, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
     price = base_price
     candles: list[tuple[float, float, float, float]] = []
+    trend_sign = 1.0 if bias_dir == "CALL" else (-1.0 if bias_dir == "PUT" else random.choice([-1.0, 1.0]))
 
     for i in range(count):
         open_p = price
-        step = random.uniform(-scale * 0.9, scale * 0.9)
-
-        # Last candle represents the closing trade candle at expiry
-        if i == count - 1 and bias_dir:
-            want_up = (bias_dir == "CALL") if (is_win is None or is_win) else (bias_dir != "CALL")
-            step = abs(random.uniform(scale * 0.7, scale * 1.5)) * (1.0 if want_up else -1.0)
-        elif i >= count - 3 and bias_dir and is_win is None:
-            want_up = bias_dir == "CALL"
-            step = abs(random.uniform(scale * 0.3, scale * 0.9)) * (1.0 if want_up else -1.0)
-
+        if i >= count - 6 and bias_dir:
+            step = random.uniform(-scale * 0.35, scale * 0.95) * trend_sign
+        else:
+            step = random.uniform(-scale * 0.85, scale * 0.85)
         close_p = max(scale * 20, open_p + step)
-        wick_up = abs(random.uniform(scale * 0.20, scale * 0.75))
-        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.75))
+        wick_up = abs(random.uniform(scale * 0.20, scale * 0.70))
+        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.70))
+        high_p = max(open_p, close_p) + wick_up
+        low_p = min(open_p, close_p) - wick_dn
+        candles.append((open_p, high_p, low_p, close_p))
+        price = close_p
+
+    return candles
+
+
+def extend_candles_for_result(
+    pair: str,
+    prev_candles: list[tuple[float, float, float, float]],
+    direction: str,
+    is_win: bool,
+    new_bars: int = 2,
+) -> list[tuple[float, float, float, float]]:
+    _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
+    candles = list(prev_candles)
+    price = candles[-1][3]
+    want_up = (direction == "CALL") if is_win else (direction != "CALL")
+
+    for idx in range(new_bars):
+        open_p = price
+        if idx == new_bars - 1:
+            step = abs(random.uniform(scale * 0.55, scale * 1.25)) * (1.0 if want_up else -1.0)
+        else:
+            step = random.uniform(-scale * 0.35, scale * 0.85) * (1.0 if want_up else -1.0)
+        close_p = max(scale * 20, open_p + step)
+        wick_up = abs(random.uniform(scale * 0.20, scale * 0.65))
+        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.65))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -268,7 +291,6 @@ def now_ist() -> datetime:
 
 
 def next_entry_time_str(now_dt: datetime, lead_sec: int) -> str:
-    # Signal sent during minute M (e.g. 07:22) targets next candle entry at M+1 (07:23)
     target = now_dt + timedelta(seconds=max(15, min(20, lead_sec)))
     if target.second > 0:
         target = target.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -361,7 +383,7 @@ async def run_safe_loop(bot: Bot) -> None:
             direction = random.choice(["CALL", "PUT"])
             entry_str = next_entry_time_str(now_ist(), lead)
 
-            sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction, is_win=None)
+            sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
                 sig_candles,
@@ -376,13 +398,18 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # Wait through next-minute entry candle until closing result (e.g. 07:22 -> 07:24)
             await asyncio.sleep(max(1, RESULT_DELAY_SECONDS))
 
-            is_win = random.random() < 0.93
-            acc = f"{random.uniform(92.0, 96.5):.2f}%"
+            is_win = random.random() < 0.94
+            acc = f"{random.uniform(93.0, 97.0):.2f}%"
             res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-            res_candles = generate_candles(pair=pair, count=28, bias_dir=direction, is_win=is_win)
+            res_candles = extend_candles_for_result(
+                pair=pair,
+                prev_candles=sig_candles,
+                direction=direction,
+                is_win=is_win,
+                new_bars=2,
+            )
             res_photo = build_chart_image(
                 f"{pair} — Result: {res_label} ({direction})",
                 res_candles,
@@ -402,7 +429,6 @@ async def run_safe_loop(bot: Bot) -> None:
                 state["losses"] = int(state.get("losses", 0)) + 1
             save_state(state)
 
-            # Wait 1 minute after result before starting next trade
             await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
 
         except asyncio.TimeoutError:
