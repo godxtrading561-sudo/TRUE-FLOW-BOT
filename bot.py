@@ -47,12 +47,21 @@ _BOLD_MAP = {
 
 ACTIVE_PAIRS_80_PLUS = [
     ("EUR/USD OTC", "88%"),
-    ("GBP/USD OTC", "86%"),
+    ("GBP/USD OTC", "92%"),
     ("USD/JPY OTC", "85%"),
     ("AUD/CAD OTC", "84%"),
     ("EUR/GBP OTC", "82%"),
-    ("NZD/USD OTC", "81%"),
+    ("NZD/USD OTC", "85%"),
 ]
+
+PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
+    "EUR/USD OTC": (1.08500, 0.00022),
+    "GBP/USD OTC": (1.30123, 0.00018),
+    "USD/JPY OTC": (154.250, 0.04500),
+    "AUD/CAD OTC": (0.94340, 0.00018),
+    "EUR/GBP OTC": (0.83450, 0.00015),
+    "NZD/USD OTC": (0.58920, 0.00018),
+}
 
 
 def to_math_bold(text: str) -> str:
@@ -116,22 +125,23 @@ def format_result_message(
 
 
 def generate_candles(
+    pair: str = "GBP/USD OTC",
     count: int = 28,
     bias_dir: str | None = None,
     is_win: bool | None = None,
-    base_price: float = 0.53685,
 ) -> list[tuple[float, float, float, float]]:
+    base_price, scale = PAIR_BASE_PRICES.get(pair, (1.30123, 0.00018))
     price = base_price
     candles: list[tuple[float, float, float, float]] = []
     for i in range(count):
         open_p = price
-        step = random.uniform(-0.00022, 0.00022)
+        step = random.uniform(-scale, scale)
         if i >= count - 2 and bias_dir:
             want_up = (bias_dir == "CALL") if (is_win is None or is_win) else (bias_dir != "CALL")
-            step = abs(random.uniform(0.00012, 0.00032)) * (1.0 if want_up else -1.0)
-        close_p = max(0.01000, open_p + step)
-        wick_up = abs(random.uniform(0.00006, 0.00018))
-        wick_dn = abs(random.uniform(0.00006, 0.00018))
+            step = abs(random.uniform(scale * 0.5, scale * 1.4)) * (1.0 if want_up else -1.0)
+        close_p = max(scale * 10, open_p + step)
+        wick_up = abs(random.uniform(scale * 0.25, scale * 0.85))
+        wick_dn = abs(random.uniform(scale * 0.25, scale * 0.85))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -160,7 +170,7 @@ def build_chart_image(
         color = "#22c55e" if bull else "#ef4444"
         ax.plot([idx, idx], [l, h], color=color, linewidth=1.4, zorder=2)
         body_low = min(o, c)
-        body_h = max(abs(c - o), 0.00002)
+        body_h = max(abs(c - o), span * 0.005)
         rect = Rectangle(
             (idx - 0.30, body_low),
             0.60,
@@ -177,10 +187,10 @@ def build_chart_image(
         last_is_green = lc >= lo
         box_color = "#ef4444" if last_is_green else "#22c55e"
 
-        pad_y = max(span * 0.015, 0.00002)
+        pad_y = max(span * 0.015, span * 0.005)
         full_bot = ll - pad_y
         full_top = lh + pad_y
-        full_height = max(full_top - full_bot, 0.00008)
+        full_height = max(full_top - full_bot, span * 0.01)
 
         last_rect = Rectangle(
             (last_idx - 0.48, full_bot),
@@ -329,7 +339,7 @@ async def run_safe_loop(bot: Bot) -> None:
             direction = random.choice(["CALL", "PUT"])
             entry_str = now_ist().strftime("%H:%M")
 
-            sig_candles = generate_candles(count=28, bias_dir=direction, is_win=None)
+            sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction, is_win=None)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
                 sig_candles,
@@ -349,7 +359,7 @@ async def run_safe_loop(bot: Bot) -> None:
             is_win = random.random() < 0.92
             acc = f"{random.uniform(91.5, 95.8):.2f}%"
             res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-            res_candles = generate_candles(count=28, bias_dir=direction, is_win=is_win)
+            res_candles = generate_candles(pair=pair, count=28, bias_dir=direction, is_win=is_win)
             res_photo = build_chart_image(
                 f"{pair} — Result: {res_label} ({direction})",
                 res_candles,
