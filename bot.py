@@ -20,6 +20,11 @@ from telegram.constants import ParseMode
 from telegram.error import TimedOut
 from telegram.ext import Application, CommandHandler, ContextTypes
 
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
+
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
@@ -47,29 +52,41 @@ _SANS_BOLD_MAP = {
     **{chr(ord("0") + i): chr(0x1D7EC + i) for i in range(10)},
 }
 
-# Full Quotex Currencies Pool (OTC + Live) with realistic payouts
+# Quotex Currencies Pool (OTC + Live from video) with 1+ min payouts
 QUOTEX_ALL_PAIRS: list[tuple[str, int]] = [
     ("USD/BDT (OTC)", 93),
     ("USD/IDR (OTC)", 92),
     ("NZD/JPY (OTC)", 91),
     ("USD/EGP (OTC)", 90),
     ("USD/MXN (OTC)", 90),
+    ("EUR/GBP", 90),
+    ("GBP/JPY (OTC)", 89),
     ("USD/INR (OTC)", 89),
-    ("CAD/CHF (OTC)", 88),
-    ("USD/COP (OTC)", 88),
-    ("USD/DZD (OTC)", 87),
-    ("USD/BRL (OTC)", 87),
-    ("USD/PKR (OTC)", 86),
-    ("USD/ZAR (OTC)", 85),
-    ("AUD/NZD (OTC)", 85),
-    ("GBP/NZD (OTC)", 84),
-    ("USD/NGN (OTC)", 84),
-    ("NZD/USD (OTC)", 83),
-    ("GBP/USD (OTC)", 86),
-    ("USD/JPY (OTC)", 85),
-    ("AUD/CAD (OTC)", 84),
-    ("EUR/GBP (OTC)", 82),
-    ("EUR/USD", 77),  # Automatically filtered out because < 80%
+    ("USD/BRL (OTC)", 88),
+    ("USD/PKR (OTC)", 88),
+    ("USD/ZAR (OTC)", 87),
+    ("AUD/NZD (OTC)", 87),
+    ("GBP/NZD (OTC)", 86),
+    ("USD/NGN (OTC)", 86),
+    ("CAD/CHF (OTC)", 86),
+    ("NZD/USD (OTC)", 85),
+    ("EUR/NZD (OTC)", 85),
+    ("GBP/AUD (OTC)", 85),
+    ("GBP/CHF (OTC)", 85),
+    ("GBP/CAD (OTC)", 85),
+    ("EUR/CHF (OTC)", 85),
+    ("GBP/USD", 83),
+    ("AUD/CAD", 82),
+    ("EUR/JPY", 82),
+    ("EUR/USD", 77),
+    ("AUD/CHF", 75),
+    ("AUD/JPY", 72),
+    ("AUD/USD", 71),
+    ("CHF/JPY", 67),
+    ("EUR/CAD", 67),
+    ("USD/CAD", 63),
+    ("USD/CHF", 54),
+    ("CAD/JPY", 28),
 ]
 
 PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
@@ -78,22 +95,66 @@ PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
     "NZD/JPY (OTC)": (90.450, 0.02500),
     "USD/EGP (OTC)": (49.650, 0.01500),
     "USD/MXN (OTC)": (20.180, 0.00800),
+    "EUR/GBP": (0.83450, 0.00014),
+    "GBP/JPY (OTC)": (196.400, 0.04500),
     "USD/INR (OTC)": (84.420, 0.01800),
-    "CAD/CHF (OTC)": (0.62850, 0.00016),
-    "USD/COP (OTC)": (4385.0, 1.50000),
-    "USD/DZD (OTC)": (133.80, 0.03500),
     "USD/BRL (OTC)": (5.8120, 0.00220),
     "USD/PKR (OTC)": (277.85, 0.06000),
     "USD/ZAR (OTC)": (18.120, 0.00650),
     "AUD/NZD (OTC)": (1.10450, 0.00018),
     "GBP/NZD (OTC)": (2.15400, 0.00035),
     "USD/NGN (OTC)": (1655.0, 0.80000),
+    "CAD/CHF (OTC)": (0.62850, 0.00016),
     "NZD/USD (OTC)": (0.58920, 0.00016),
-    "GBP/USD (OTC)": (1.30123, 0.00016),
-    "USD/JPY (OTC)": (154.250, 0.03500),
-    "AUD/CAD (OTC)": (0.94340, 0.00016),
-    "EUR/GBP (OTC)": (0.83450, 0.00014),
+    "EUR/NZD (OTC)": (1.84200, 0.00030),
+    "GBP/AUD (OTC)": (1.95100, 0.00028),
+    "GBP/CHF (OTC)": (1.14850, 0.00020),
+    "GBP/CAD (OTC)": (1.79800, 0.00026),
+    "EUR/CHF (OTC)": (0.93850, 0.00016),
+    "GBP/USD": (1.30123, 0.00016),
+    "AUD/CAD": (0.94340, 0.00016),
+    "EUR/JPY": (167.250, 0.03800),
     "EUR/USD": (1.08639, 0.00018),
+    "AUD/CHF": (0.59280, 0.00015),
+    "AUD/JPY": (102.450, 0.02800),
+    "AUD/USD": (0.66820, 0.00016),
+    "CHF/JPY": (172.800, 0.04000),
+    "EUR/CAD": (1.51200, 0.00024),
+    "USD/CAD": (1.39150, 0.00018),
+    "USD/CHF": (0.88720, 0.00016),
+    "CAD/JPY": (110.850, 0.03000),
+}
+
+# Yahoo Finance ticker mapping for underlying forex pairs (used for real trend & price reference)
+PAIR_YF_TICKERS: dict[str, str] = {
+    "EUR/GBP": "EURGBP=X",
+    "GBP/USD": "GBPUSD=X",
+    "AUD/CAD": "AUDCAD=X",
+    "EUR/JPY": "EURJPY=X",
+    "EUR/USD": "EURUSD=X",
+    "AUD/CHF": "AUDCHF=X",
+    "AUD/JPY": "AUDJPY=X",
+    "AUD/USD": "AUDUSD=X",
+    "CHF/JPY": "CHFJPY=X",
+    "EUR/CAD": "EURCAD=X",
+    "USD/CAD": "USDCAD=X",
+    "USD/CHF": "USDCHF=X",
+    "CAD/JPY": "CADJPY=X",
+    "NZD/JPY (OTC)": "NZDJPY=X",
+    "CAD/CHF (OTC)": "CADCHF=X",
+    "AUD/NZD (OTC)": "AUDNZD=X",
+    "GBP/NZD (OTC)": "GBPNZD=X",
+    "NZD/USD (OTC)": "NZDUSD=X",
+    "EUR/NZD (OTC)": "EURNZD=X",
+    "GBP/AUD (OTC)": "GBPAUD=X",
+    "GBP/CHF (OTC)": "GBPCHF=X",
+    "GBP/CAD (OTC)": "GBPCAD=X",
+    "EUR/CHF (OTC)": "EURCHF=X",
+    "GBP/JPY (OTC)": "GBPJPY=X",
+    "USD/INR (OTC)": "USDINR=X",
+    "USD/BRL (OTC)": "USDBRL=X",
+    "USD/MXN (OTC)": "USDMXN=X",
+    "USD/ZAR (OTC)": "USDZAR=X",
 }
 
 
@@ -101,11 +162,56 @@ def get_eligible_80_plus_pairs() -> list[tuple[str, str]]:
     """Checks all Quotex pairs and filters only those with payout >= MIN_PAYOUT_PERCENT (80%+)."""
     eligible: list[tuple[str, str]] = []
     for pair_name, base_payout in QUOTEX_ALL_PAIRS:
-        # Simulate slight live broker payout fluctuation (+/- 1%)
-        live_payout = min(95, max(70, base_payout + random.choice([-1, 0, 0, 1])))
+        live_payout = min(95, max(10, base_payout + random.choice([-1, 0, 0, 1])))
         if live_payout >= MIN_PAYOUT_PERCENT:
             eligible.append((pair_name, f"{live_payout}%"))
     return eligible
+
+
+def fetch_real_candles(pair: str, count: int = 28) -> list[tuple[float, float, float, float]] | None:
+    """Fetches recent real market candles via yfinance when available."""
+    if yf is None:
+        return None
+    ticker = PAIR_YF_TICKERS.get(pair)
+    if not ticker:
+        return None
+    try:
+        df = yf.download(
+            tickers=ticker,
+            period="1d",
+            interval="1m",
+            progress=False,
+            auto_adjust=False,
+            threads=False,
+        )
+        if df is None or df.empty:
+            return None
+        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(count)
+        if len(df) < 10:
+            return None
+
+        candles: list[tuple[float, float, float, float]] = []
+        for _, row in df.iterrows():
+            o = float(row["Open"])
+            h = float(row["High"])
+            l = float(row["Low"])
+            c = float(row["Close"])
+            if h >= max(o, c) and l <= min(o, c):
+                candles.append((o, h, l, c))
+        return candles if len(candles) >= 10 else None
+    except Exception as exc:
+        logger.debug("Real candle fetch fallback for %s: %s", pair, exc)
+        return None
+
+
+def detect_trend_direction(candles: list[tuple[float, float, float, float]]) -> str:
+    """Determines market direction from recent real/chart candles."""
+    recent = candles[-6:] if len(candles) >= 6 else candles
+    start_p = recent[0][0]
+    end_p = recent[-1][3]
+    return "CALL" if end_p >= start_p else "PUT"
 
 
 def to_sans_bold(text: str) -> str:
@@ -174,6 +280,10 @@ def generate_candles(
     count: int = 28,
     bias_dir: str | None = None,
 ) -> list[tuple[float, float, float, float]]:
+    real = fetch_real_candles(pair=pair, count=count)
+    if real:
+        return real
+
     base_price, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
     price = base_price
     candles: list[tuple[float, float, float, float]] = []
@@ -204,6 +314,11 @@ def extend_candles_for_result(
 ) -> list[tuple[float, float, float, float]]:
     # Add exactly 1 next candle (the trade candle) right after the last signal candle
     _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
+    if len(prev_candles) >= 2:
+        diffs = [abs(c[3] - c[0]) for c in prev_candles[-8:] if abs(c[3] - c[0]) > 0]
+        if diffs:
+            scale = max(scale * 0.35, sum(diffs) / len(diffs))
+
     candles = list(prev_candles)
     open_p = candles[-1][3]
     want_up = (direction == "CALL") if is_win else (direction != "CALL")
@@ -229,9 +344,10 @@ def build_chart_image(
 
     all_lows = [c[2] for c in candles]
     all_highs = [c[1] for c in candles]
-    span = max(max(all_highs) - min(all_lows), 0.0002)
+    span = max(max(all_highs) - min(all_lows), 1e-6)
     ax.set_ylim(min(all_lows) - span * 0.08, max(all_highs) + span * 0.08)
     ax.set_xlim(-1.0, len(candles))
+    ax.yaxis.get_major_formatter().set_useOffset(False)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
@@ -393,7 +509,7 @@ async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await send_private_notice(
         context.bot,
         update.effective_chat.id,
-        "✅ <b>TRUE FLOW BOT</b> is scanning Quotex 80%+ pairs and running in unlimited mode.",
+        "✅ <b>TRUE FLOW BOT</b> is scanning Quotex 80%+ pairs with live trend alignment.",
     )
 
 
@@ -423,7 +539,6 @@ async def run_safe_loop(bot: Bot) -> None:
             close_dt = compute_close_time(sig_dt)
             entry_str = entry_dt.strftime("%H:%M")
 
-            # Scan all Quotex pairs and select only from 80%+ payout pairs
             eligible_pairs = get_eligible_80_plus_pairs()
             if not eligible_pairs:
                 logger.warning("No Quotex pairs >= %d%% right now, rechecking in 15s...", MIN_PAYOUT_PERCENT)
@@ -432,21 +547,23 @@ async def run_safe_loop(bot: Bot) -> None:
 
             choices = [item for item in eligible_pairs if item[0] != last_pair] or eligible_pairs
             pair, payout = random.choice(choices)
-            direction = random.choice(["CALL", "PUT"])
             step = sent + 1
 
+            sig_candles = generate_candles(pair=pair, count=28, bias_dir=None)
+            direction = detect_trend_direction(sig_candles)
+
             logger.info(
-                "Scanned %d eligible 80%+ pairs -> Selected %s (%s) | Signal #%d at %s -> entry %s -> close %s",
+                "Scanned %d eligible 80%+ pairs -> Selected %s (%s) | Trend: %s | Signal #%d at %s -> entry %s -> close %s",
                 len(eligible_pairs),
                 pair,
                 payout,
+                direction,
                 step,
                 sig_dt.strftime("%H:%M:%S"),
                 entry_str,
                 close_dt.strftime("%H:%M:%S"),
             )
 
-            sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
                 sig_candles,
@@ -483,94 +600,4 @@ async def run_safe_loop(bot: Bot) -> None:
 
             logger.info("Sending result #%d at %s: %s -> %s", step, now_ist().strftime("%H:%M:%S"), pair, res_label)
             await send_channel_post(
-                bot,
-                format_result_message(pair, direction, is_win, acc),
-                photo=res_photo,
-            )
-
-            state = load_state()
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
-            save_state(state)
-
-            logger.info("Waiting %ds before next trade cycle...", max(1, AFTER_RESULT_WAIT_SECONDS))
-            await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
-
-        except asyncio.TimeoutError:
-            continue
-        except asyncio.CancelledError:
-            break
-        except TimedOut as exc:
-            logger.warning("Network timeout in loop: %s", exc)
-            await asyncio.sleep(5)
-        except Exception as exc:
-            logger.error("Runtime loop error: %s", exc)
-            state = load_state()
-            notify_id = int(state.get("owner_id") or ADMIN_CHAT_ID or 0)
-            await send_private_notice(
-                bot,
-                notify_id,
-                "⚠️ Temporary runtime issue occurred. Retrying automatically.",
-            )
-            await asyncio.sleep(5)
-
-
-async def post_init(application: Application) -> None:
-    application.bot_data["loop_task"] = asyncio.create_task(run_safe_loop(application.bot))
-
-
-async def post_shutdown(application: Application) -> None:
-    task = application.bot_data.get("loop_task")
-    if task and not task.done():
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
-
-
-def build_app() -> Application:
-    return (
-        Application.builder()
-        .token(BOT_TOKEN)
-        .connect_timeout(30.0)
-        .read_timeout(30.0)
-        .write_timeout(30.0)
-        .get_updates_connect_timeout(30.0)
-        .get_updates_read_timeout(30.0)
-        .post_init(post_init)
-        .post_shutdown(post_shutdown)
-        .build()
-    )
-
-
-def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError("Missing BOT_TOKEN")
-
-    while True:
-        try:
-            app = build_app()
-
-            loop = asyncio.get_event_loop()
-            for sig in (signal.SIGTERM, signal.SIGINT):
-                try:
-                    loop.add_signal_handler(sig, lambda: asyncio.create_task(app.stop()))
-                except NotImplementedError:
-                    pass
-
-            app.add_handler(CommandHandler("start", start_cmd))
-            app.run_polling(drop_pending_updates=True)
-            break
-        except TimedOut as exc:
-            logger.warning("Startup/polling timeout, retrying in 10s: %s", exc)
-            time.sleep(10)
-        except Exception as exc:
-            logger.error("Runtime error, retrying in 15s: %s", exc)
-            time.sleep(15)
-
-
-if __name__ == "__main__":
-    main()
+                b
