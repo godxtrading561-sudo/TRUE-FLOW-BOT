@@ -34,8 +34,9 @@ CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 
 PRE_ENTRY_LEAD_SECONDS = int(os.getenv("PRE_ENTRY_LEAD_SECONDS", "18"))
-RESULT_DELAY_SECONDS = int(os.getenv("RESULT_DELAY_SECONDS", "120"))
-AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "60"))
+RESULT_DELAY_SECONDS = int(os.getenv("RESULT_DELAY_SECONDS", "75"))
+AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "30"))
+ALIGN_TO_MINUTE_LEAD = os.getenv("ALIGN_TO_MINUTE_LEAD", "true").strip().lower() in ("1", "true", "yes")
 
 HEAVY_LINE = "━" * 20
 EM_QUAD = "\u2003"  # U+2003
@@ -301,6 +302,7 @@ def next_entry_time_str(now_dt: datetime, lead_sec: int) -> str:
 
 async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
+        logger.error("CHANNEL_ID is empty; skipping channel post.")
         return
 
     for attempt in range(1, 4):
@@ -364,25 +366,28 @@ async def run_safe_loop(bot: Bot) -> None:
         except NotImplementedError:
             pass
 
+    logger.info("Signal loop started. CHANNEL_ID=%s", CHANNEL_ID or "<MISSING>")
+
     while not stop_event.is_set():
         try:
             state = load_state()
             sent = int(state.get("sent_count", 0))
-
             lead = max(15, min(20, PRE_ENTRY_LEAD_SECONDS))
-            curr = now_ist()
-            sec_into_min = curr.second
-            target_sec = 60 - lead
-            if sec_into_min < target_sec:
-                await asyncio.sleep(target_sec - sec_into_min)
-            elif sec_into_min > target_sec:
-                await asyncio.sleep((60 - sec_into_min) + target_sec)
+
+            if ALIGN_TO_MINUTE_LEAD:
+                curr = now_ist()
+                target_sec = 60 - lead
+                if curr.second < target_sec:
+                    wait_s = target_sec - curr.second
+                    logger.info("Waiting %ds until :%02d to send pre-entry signal...", wait_s, target_sec)
+                    await asyncio.sleep(wait_s)
 
             step = sent + 1
             pair, payout = ACTIVE_PAIRS_80_PLUS[(step - 1) % len(ACTIVE_PAIRS_80_PLUS)]
             direction = random.choice(["CALL", "PUT"])
             entry_str = next_entry_time_str(now_ist(), lead)
 
+            logger.info("Sending signal #%d: %s %s (entry %s)", step, pair, direction, entry_str)
             sig_candles = generate_candles(pair=pair, count=28, bias_dir=direction)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
@@ -398,6 +403,7 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
+            logger.info("Waiting %ds for candle close result...", max(1, RESULT_DELAY_SECONDS))
             await asyncio.sleep(max(1, RESULT_DELAY_SECONDS))
 
             is_win = random.random() < 0.94
@@ -416,6 +422,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 highlight_last=True,
             )
 
+            logger.info("Sending result #%d: %s -> %s", step, pair, res_label)
             await send_channel_post(
                 bot,
                 format_result_message(pair, direction, is_win, acc),
@@ -429,6 +436,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 state["losses"] = int(state.get("losses", 0)) + 1
             save_state(state)
 
+            logger.info("Waiting %ds before next trade...", max(1, AFTER_RESULT_WAIT_SECONDS))
             await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
 
         except asyncio.TimeoutError:
@@ -437,7 +445,7 @@ async def run_safe_loop(bot: Bot) -> None:
             break
         except TimedOut as exc:
             logger.warning("Network timeout in loop: %s", exc)
-            await asyncio.sleep(10)
+            await asyncio.sleep(5)
         except Exception as exc:
             logger.error("Runtime loop error: %s", exc)
             state = load_state()
@@ -447,7 +455,7 @@ async def run_safe_loop(bot: Bot) -> None:
                 notify_id,
                 "⚠️ Temporary runtime issue occurred. Retrying automatically.",
             )
-            await asyncio.sleep(10)
+            await asyncio.sleep(5)
 
 
 async def post_init(application: Application) -> None:
