@@ -119,18 +119,19 @@ def generate_candles(
     count: int = 28,
     bias_dir: str | None = None,
     is_win: bool | None = None,
+    base_price: float = 0.53685,
 ) -> list[tuple[float, float, float, float]]:
-    price = 1.08500
+    price = base_price
     candles: list[tuple[float, float, float, float]] = []
     for i in range(count):
         open_p = price
-        step = random.uniform(-0.00045, 0.00045)
-        if i >= count - 3 and bias_dir:
+        step = random.uniform(-0.00022, 0.00022)
+        if i >= count - 2 and bias_dir:
             want_up = (bias_dir == "CALL") if (is_win is None or is_win) else (bias_dir != "CALL")
-            step = abs(random.uniform(0.00018, 0.00060)) * (1.0 if want_up else -1.0)
-        close_p = max(0.50000, open_p + step)
-        wick_up = abs(random.uniform(0.00018, 0.00045))
-        wick_dn = abs(random.uniform(0.00018, 0.00045))
+            step = abs(random.uniform(0.00012, 0.00032)) * (1.0 if want_up else -1.0)
+        close_p = max(0.01000, open_p + step)
+        wick_up = abs(random.uniform(0.00006, 0.00018))
+        wick_dn = abs(random.uniform(0.00006, 0.00018))
         high_p = max(open_p, close_p) + wick_up
         low_p = min(open_p, close_p) - wick_dn
         candles.append((open_p, high_p, low_p, close_p))
@@ -159,7 +160,7 @@ def build_chart_image(
         color = "#22c55e" if bull else "#ef4444"
         ax.plot([idx, idx], [l, h], color=color, linewidth=1.4, zorder=2)
         body_low = min(o, c)
-        body_h = max(abs(c - o), 0.00004)
+        body_h = max(abs(c - o), 0.00002)
         rect = Rectangle(
             (idx - 0.30, body_low),
             0.60,
@@ -174,13 +175,12 @@ def build_chart_image(
         last_idx = len(candles) - 1
         lo, lh, ll, lc = candles[-1]
         last_is_green = lc >= lo
-        # Opposite color box: Green candle -> Red box; Red candle -> Green box
         box_color = "#ef4444" if last_is_green else "#22c55e"
 
-        pad_y = max(span * 0.015, 0.00004)
+        pad_y = max(span * 0.015, 0.00002)
         full_bot = ll - pad_y
         full_top = lh + pad_y
-        full_height = max(full_top - full_bot, 0.00012)
+        full_height = max(full_top - full_bot, 0.00008)
 
         last_rect = Rectangle(
             (last_idx - 0.48, full_bot),
@@ -279,7 +279,6 @@ async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -
             if attempt < 3:
                 await asyncio.sleep(3 * attempt)
 
-    # Fallback to text message if photo upload keeps failing
     await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
 
 
@@ -330,7 +329,6 @@ async def run_safe_loop(bot: Bot) -> None:
             direction = random.choice(["CALL", "PUT"])
             entry_str = now_ist().strftime("%H:%M")
 
-            # 1) Send trade signal without box on chart
             sig_candles = generate_candles(count=28, bias_dir=direction, is_win=None)
             sig_photo = build_chart_image(
                 f"{pair} — Signal ({direction})",
@@ -346,7 +344,6 @@ async def run_safe_loop(bot: Bot) -> None:
             state["sent_count"] = step
             save_state(state)
 
-            # 2) Wait for expiry and strictly send result before next trade
             await asyncio.sleep(res_delay)
 
             is_win = random.random() < 0.92
@@ -372,7 +369,6 @@ async def run_safe_loop(bot: Bot) -> None:
                 state["losses"] = int(state.get("losses", 0)) + 1
             save_state(state)
 
-            # 3) Wait before sending next trade
             await asyncio.sleep(gap_sec)
 
         except asyncio.TimeoutError:
