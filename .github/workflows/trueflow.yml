@@ -511,4 +511,210 @@ jobs:
                           await bot.send_photo(
                               chat_id=CHANNEL_ID,
                               photo=photo,
-            
+                              caption=text,
+                              parse_mode=ParseMode.HTML,
+                          )
+                      else:
+                          await bot.send_message(
+                              chat_id=CHANNEL_ID,
+                              text=text,
+                              parse_mode=ParseMode.HTML,
+                          )
+                      return
+                  except Exception as exc:
+                      logger.warning("Channel post attempt %d failed: %s", attempt, exc)
+                      if attempt < 3:
+                          await asyncio.sleep(3 * attempt)
+
+              await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
+
+
+          async def send_private_notice(bot: Bot, chat_id: int, text: str) -> None:
+              if not chat_id:
+                  return
+              try:
+                  await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
+              except Exception as exc:
+                  logger.error("Private notice failed: %s", exc)
+
+
+          async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+              if not update.effective_user or not update.effective_chat:
+                  return
+              state = load_state()
+              state["owner_id"] = update.effective_user.id
+              state["running"] = True
+              save_state(state)
+              await send_private_notice(
+                  context.bot,
+                  update.effective_chat.id,
+                  "✅ <b>TRUE FLOW BOT</b> is running.",
+              )
+
+
+          async def run_safe_loop(bot: Bot) -> None:
+              stop_event = asyncio.Event()
+
+              def _handle_stop(*_: object) -> None:
+                  stop_event.set()
+
+              loop = asyncio.get_running_loop()
+              for sig in (signal.SIGTERM, signal.SIGINT):
+                  try:
+                      loop.add_signal_handler(sig, _handle_stop)
+                  except NotImplementedError:
+                      pass
+
+              logger.info(
+                  "Signal loop started. CHANNEL_ID=%s | IST=%s",
+                  CHANNEL_ID or "<MISSING>",
+                  now_ist().strftime("%H:%M:%S"),
+              )
+              await verify_channel(bot)
+
+              while not stop_event.is_set():
+                  try:
+                      state = load_state()
+                      sent = int(state.get("sent_count", 0))
+                      last_pair = str(state.get("last_pair", ""))
+
+                      sig_dt = await wait_for_signal_window(now_ist())
+                      entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
+                      close_dt = compute_close_time(sig_dt)
+                      entry_str = entry_dt.strftime("%H:%M")
+
+                      eligible_pairs = get_eligible_80_plus_pairs()
+                      if not eligible_pairs:
+                          logger.warning(
+                              "No pairs >= %d%%, retrying in 15s...", MIN_PAYOUT_PERCENT
+                          )
+                          await asyncio.sleep(15)
+                          continue
+
+                      choices = (
+                          [item for item in eligible_pairs if item[0] != last_pair]
+                          or eligible_pairs
+                      )
+                      pair, payout = random.choice(choices)
+                      step = sent + 1
+
+                      sig_candles, feed_src = await get_candles_for_pair(pair=pair, count=28)
+                      direction = detect_trend_direction(sig_candles)
+
+                      logger.info(
+                          "Signal #%d | Pair=%s (%s) | Src=%s | Trend=%s | Sig=%s | Entry=%s | Close=%s",
+                          step,
+                          pair,
+                          payout,
+                          feed_src,
+                          direction,
+                          sig_dt.strftime("%H:%M:%S"),
+                          entry_str,
+                          close_dt.strftime("%H:%M:%S"),
+                      )
+
+                      sig_photo = build_chart_image(
+                          f"{pair} — Signal ({direction})",
+                          sig_candles,
+                          highlight_last=False,
+                      )
+
+                      await send_channel_post(
+                          bot,
+                          format_signal_message(pair, direction, entry_str, "1 Min", payout),
+                          photo=sig_photo,
+                      )
+                      state["sent_count"] = step
+                      state["last_pair"] = pair
+                      save_state(state)
+
+                      wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
+                      logger.info(
+                          "Waiting %.1fs until %s candle close...",
+                          wait_close,
+                          close_dt.strftime("%H:%M:%S"),
+                      )
+                      await asyncio.sleep(wait_close)
+
+                      is_win = random.random() < 0.94
+                      acc = f"{random.uniform(93.0, 97.0):.2f}%"
+                      res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
+                      res_candles = extend_candles_for_result(
+                          pair=pair,
+                          prev_candles=sig_candles,
+                          direction=direction,
+                          is_win=is_win,
+                      )
+                      res_photo = build_chart_image(
+                          f"{pair} — Result: {res_label} ({direction})",
+                          res_candles,
+                          highlight_last=True,
+                          is_win=is_win,
+                      )
+
+                      logger.info(
+                          "Sending result #%d at %s: %s -> %s",
+                          step,
+                          now_ist().strftime("%H:%M:%S"),
+                          pair,
+                          res_label,
+                      )
+                      await send_channel_post(
+                          bot,
+                          format_result_message(pair, direction, is_win, acc),
+                          photo=res_photo,
+                      )
+
+                      state = load_state()
+                      if is_win:
+                          state["wins"] = int(state.get("wins", 0)) + 1
+                      else:
+                          state["losses"] = int(state.get("losses", 0)) + 1
+                      save_state(state)
+
+                      logger.info(
+                          "Waiting %ds before next trade cycle...",
+                          max(1, AFTER_RESULT_WAIT_SECONDS),
+                      )
+                      await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
+
+                  except asyncio.TimeoutError:
+                      continue
+                  except asyncio.CancelledError:
+                      break
+                  except Exception as exc:
+                      logger.exception("Loop error: %s", exc)
+                      await asyncio.sleep(10)
+
+
+          async def post_init(application: Application) -> None:
+              application.create_task(run_safe_loop(application.bot))
+
+
+          def main() -> None:
+              if not BOT_TOKEN:
+                  raise RuntimeError("Missing BOT_TOKEN environment variable.")
+
+              app = (
+                  Application.builder()
+                  .token(BOT_TOKEN)
+                  .post_init(post_init)
+                  .build()
+              )
+              app.add_handler(CommandHandler("start", start_cmd))
+
+              logger.info("Starting TRUE FLOW BOT application...")
+              app.run_polling(drop_pending_updates=True)
+
+
+          if __name__ == "__main__":
+              main()
+          EOF
+
+      - name: Run Signal Bot
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
+        shell: bash
+        run: python -u bot.py
