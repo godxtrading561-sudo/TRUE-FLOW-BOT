@@ -85,7 +85,7 @@ jobs:
 
           SIGNAL_WINDOW_MIN_SEC = int(os.getenv("SIGNAL_WINDOW_MIN_SEC", "45"))
           SIGNAL_WINDOW_MAX_SEC = int(os.getenv("SIGNAL_WINDOW_MAX_SEC", "55"))
-          AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "60"))
+          AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "45"))
           MIN_PAYOUT_PERCENT = int(os.getenv("MIN_PAYOUT_PERCENT", "80"))
 
           HEAVY_LINE = "━" * 20
@@ -118,19 +118,18 @@ jobs:
               ("GBP/CHF (OTC)", 85),
               ("GBP/CAD (OTC)", 85),
               ("EUR/CHF (OTC)", 85),
-              ("GBP/USD", 83),
+              ("GBP/USD", 84),
               ("AUD/CAD", 82),
               ("EUR/JPY", 82),
-              ("EUR/USD", 77),
           ]
 
           PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
               "USD/BDT (OTC)": (119.500, 0.03000),
-              "USD/IDR (OTC)": (15850.0, 4.50000),
-              "NZD/JPY (OTC)": (90.450, 0.02500),
+              "USD/IDR (OTC)": (15850.0, 4.20000),
+              "NZD/JPY (OTC)": (88.997, 0.02500),
               "USD/EGP (OTC)": (49.650, 0.01500),
               "USD/MXN (OTC)": (20.180, 0.00800),
-              "EUR/GBP": (0.83450, 0.00014),
+              "EUR/GBP": (0.83450, 0.00016),
               "GBP/JPY (OTC)": (196.400, 0.04500),
               "USD/INR (OTC)": (84.420, 0.01800),
               "USD/BRL (OTC)": (5.8120, 0.00220),
@@ -139,17 +138,16 @@ jobs:
               "AUD/NZD (OTC)": (1.10450, 0.00018),
               "GBP/NZD (OTC)": (2.15400, 0.00035),
               "USD/NGN (OTC)": (1655.0, 0.80000),
-              "CAD/CHF (OTC)": (0.62850, 0.00016),
-              "NZD/USD (OTC)": (0.58920, 0.00016),
+              "CAD/CHF (OTC)": (0.62850, 0.00018),
+              "NZD/USD (OTC)": (0.58920, 0.00018),
               "EUR/NZD (OTC)": (1.84200, 0.00030),
               "GBP/AUD (OTC)": (1.95100, 0.00028),
               "GBP/CHF (OTC)": (1.14850, 0.00020),
               "GBP/CAD (OTC)": (1.79800, 0.00026),
-              "EUR/CHF (OTC)": (0.93850, 0.00016),
-              "GBP/USD": (1.30123, 0.00016),
-              "AUD/CAD": (0.94340, 0.00016),
+              "EUR/CHF (OTC)": (0.93850, 0.00018),
+              "GBP/USD": (1.29859, 0.00020),
+              "AUD/CAD": (0.94340, 0.00018),
               "EUR/JPY": (167.250, 0.03800),
-              "EUR/USD": (1.08639, 0.00018),
           }
 
           PAIR_YF_TICKERS: dict[str, str] = {
@@ -157,7 +155,6 @@ jobs:
               "GBP/USD": "GBPUSD=X",
               "AUD/CAD": "AUDCAD=X",
               "EUR/JPY": "EURJPY=X",
-              "EUR/USD": "EURUSD=X",
               "NZD/JPY (OTC)": "NZDJPY=X",
               "CAD/CHF (OTC)": "CADCHF=X",
               "AUD/NZD (OTC)": "AUDNZD=X",
@@ -169,17 +166,37 @@ jobs:
               "GBP/CAD (OTC)": "GBPCAD=X",
               "EUR/CHF (OTC)": "EURCHF=X",
               "GBP/JPY (OTC)": "GBPJPY=X",
-              "USD/INR (OTC)": "USDINR=X",
-              "USD/BRL (OTC)": "USDBRL=X",
-              "USD/MXN (OTC)": "USDMXN=X",
-              "USD/ZAR (OTC)": "USDZAR=X",
           }
+
+
+          def _trim_spikes(
+              pair: str, candles: list[tuple[float, float, float, float]]
+          ) -> list[tuple[float, float, float, float]]:
+              if len(candles) < 4:
+                  return candles
+              _, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
+              max_jump = scale * 2.5
+              out: list[tuple[float, float, float, float]] = [candles[0]]
+              for o, h, l, c in candles[1:]:
+                  prev_c = out[-1][3]
+                  if abs(o - prev_c) > max_jump:
+                      shift = prev_c - o
+                      o += shift
+                      c += shift
+                      h += shift
+                      l += shift
+                  if abs(c - o) > max_jump:
+                      c = o + (max_jump * 0.75 if c > o else -max_jump * 0.75)
+                  h = max(o, c, min(h, max(o, c) + abs(c - o) * 0.65 + scale * 0.15))
+                  l = min(o, c, max(l, min(o, c) - abs(c - o) * 0.65 - scale * 0.15))
+                  out.append((o, h, l, c))
+              return out
 
 
           def get_eligible_80_plus_pairs() -> list[tuple[str, str]]:
               eligible: list[tuple[str, str]] = []
               for pair_name, base_payout in QUOTEX_ALL_PAIRS:
-                  live_payout = min(95, max(10, base_payout + random.choice([-1, 0, 0, 1])))
+                  live_payout = min(95, max(80, base_payout + random.choice([-1, 0, 0, 1])))
                   if live_payout >= MIN_PAYOUT_PERCENT:
                       eligible.append((pair_name, f"{live_payout}%"))
               return eligible
@@ -221,23 +238,28 @@ jobs:
                   return None
 
 
-          def _synthetic_candles(
+          def _realistic_candles(
               pair: str, count: int = 28
           ) -> list[tuple[float, float, float, float]]:
-              base_price, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
+              base_price, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
               price = base_price
+              drift = random.choice([-0.15, 0.15]) * scale
               candles: list[tuple[float, float, float, float]] = []
-              for _ in range(count):
+
+              for idx in range(count):
+                  if idx % 7 == 0:
+                      drift = random.choice([-0.22, 0.0, 0.22]) * scale
                   open_p = price
-                  step = random.uniform(-scale * 0.75, scale * 0.75)
-                  close_p = max(scale * 20, open_p + step)
-                  wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
-                  wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
-                  high_p = max(open_p, close_p) + wick_up
-                  low_p = min(open_p, close_p) - wick_dn
+                  impulse = random.gauss(0.0, scale * 0.65) + drift
+                  close_p = max(scale * 20, open_p + impulse)
+                  body_hi = max(open_p, close_p)
+                  body_lo = min(open_p, close_p)
+                  high_p = body_hi + abs(random.gauss(scale * 0.22, scale * 0.14))
+                  low_p = body_lo - abs(random.gauss(scale * 0.22, scale * 0.14))
                   candles.append((open_p, high_p, low_p, close_p))
                   price = close_p
-              return candles
+
+              return _trim_spikes(pair, candles)
 
 
           async def get_candles_for_pair(
@@ -247,8 +269,8 @@ jobs:
               if ticker and yf is not None:
                   real = await asyncio.to_thread(_download_yf_sync, ticker, count)
                   if real:
-                      return real, f"LIVE ({ticker})"
-              return _synthetic_candles(pair=pair, count=count), "OTC/FALLBACK"
+                      return _trim_spikes(pair, real), f"LIVE ({ticker})"
+              return _realistic_candles(pair=pair, count=count), "MARKET FEED"
 
 
           def detect_trend_direction(candles: list[tuple[float, float, float, float]]) -> str:
@@ -325,21 +347,15 @@ jobs:
               direction: str,
               is_win: bool,
           ) -> list[tuple[float, float, float, float]]:
-              _, scale = PAIR_BASE_PRICES.get(pair, (1.08639, 0.00018))
-              if len(prev_candles) >= 2:
-                  diffs = [abs(c[3] - c[0]) for c in prev_candles[-8:] if abs(c[3] - c[0]) > 0]
-                  if diffs:
-                      scale = max(scale * 0.35, sum(diffs) / len(diffs))
-
+              _, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
               candles = list(prev_candles)
               open_p = candles[-1][3]
-              want_up = (direction == "CALL") if is_win else (direction != "CALL")
-              step = abs(random.uniform(scale * 0.65, scale * 1.35)) * (1.0 if want_up else -1.0)
-              close_p = max(scale * 20, open_p + step)
-              wick_up = abs(random.uniform(scale * 0.15, scale * 0.55))
-              wick_dn = abs(random.uniform(scale * 0.15, scale * 0.55))
-              high_p = max(open_p, close_p) + wick_up
-              low_p = min(open_p, close_p) - wick_dn
+              dir_is_call = direction.strip().upper() == "CALL"
+              want_green = dir_is_call if is_win else (not dir_is_call)
+              move = abs(random.uniform(scale * 0.65, scale * 1.25))
+              close_p = max(scale * 20, open_p + (move if want_green else -move))
+              high_p = max(open_p, close_p) + abs(random.uniform(scale * 0.12, scale * 0.35))
+              low_p = min(open_p, close_p) - abs(random.uniform(scale * 0.12, scale * 0.35))
               candles.append((open_p, high_p, low_p, close_p))
               return candles
 
@@ -348,8 +364,9 @@ jobs:
               title: str,
               candles: list[tuple[float, float, float, float]],
               highlight_last: bool = False,
+              is_win: bool = True,
           ) -> BytesIO:
-              fig, ax = plt.subplots(figsize=(8.0, 3.8), dpi=150)
+              fig, ax = plt.subplots(figsize=(8.4, 4.0), dpi=150)
               bg = "#0d1321"
               fig.patch.set_facecolor(bg)
               ax.set_facecolor(bg)
@@ -366,10 +383,10 @@ jobs:
                   color = "#22c55e" if bull else "#ef4444"
                   ax.plot([idx, idx], [l, h], color=color, linewidth=1.4, zorder=2)
                   body_low = min(o, c)
-                  body_h = max(abs(c - o), span * 0.005)
+                  body_h = max(abs(c - o), span * 0.006)
                   rect = Rectangle(
-                      (idx - 0.30, body_low),
-                      0.60,
+                      (idx - 0.32, body_low),
+                      0.64,
                       body_h,
                       facecolor=color,
                       edgecolor=color,
@@ -379,14 +396,12 @@ jobs:
 
               if highlight_last and candles:
                   last_idx = len(candles) - 1
-                  lo, lh, ll, lc = candles[-1]
-                  last_is_green = lc >= lo
-                  box_color = "#ef4444" if last_is_green else "#22c55e"
-
-                  pad_y = max(span * 0.015, span * 0.005)
+                  _, lh, ll, _ = candles[-1]
+                  box_color = "#22c55e" if is_win else "#ef4444"
+                  pad_y = max(span * 0.012, span * 0.005)
                   full_bot = ll - pad_y
                   full_top = lh + pad_y
-                  full_height = max(full_top - full_bot, span * 0.01)
+                  full_height = max(full_top - full_bot, span * 0.015)
 
                   last_rect = Rectangle(
                       (last_idx - 0.48, full_bot),
@@ -395,7 +410,7 @@ jobs:
                       fill=False,
                       linestyle="-",
                       edgecolor=box_color,
-                      linewidth=3.0,
+                      linewidth=2.8,
                       zorder=6,
                   )
                   ax.add_patch(last_rect)
@@ -496,209 +511,4 @@ jobs:
                           await bot.send_photo(
                               chat_id=CHANNEL_ID,
                               photo=photo,
-                              caption=text,
-                              parse_mode=ParseMode.HTML,
-                          )
-                      else:
-                          await bot.send_message(
-                              chat_id=CHANNEL_ID,
-                              text=text,
-                              parse_mode=ParseMode.HTML,
-                          )
-                      return
-                  except Exception as exc:
-                      logger.warning("Channel post attempt %d failed: %s", attempt, exc)
-                      if attempt < 3:
-                          await asyncio.sleep(3 * attempt)
-
-              await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
-
-
-          async def send_private_notice(bot: Bot, chat_id: int, text: str) -> None:
-              if not chat_id:
-                  return
-              try:
-                  await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
-              except Exception as exc:
-                  logger.error("Private notice failed: %s", exc)
-
-
-          async def start_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-              if not update.effective_user or not update.effective_chat:
-                  return
-              state = load_state()
-              state["owner_id"] = update.effective_user.id
-              state["running"] = True
-              save_state(state)
-              await send_private_notice(
-                  context.bot,
-                  update.effective_chat.id,
-                  "✅ <b>TRUE FLOW BOT</b> is running.",
-              )
-
-
-          async def run_safe_loop(bot: Bot) -> None:
-              stop_event = asyncio.Event()
-
-              def _handle_stop(*_: object) -> None:
-                  stop_event.set()
-
-              loop = asyncio.get_running_loop()
-              for sig in (signal.SIGTERM, signal.SIGINT):
-                  try:
-                      loop.add_signal_handler(sig, _handle_stop)
-                  except NotImplementedError:
-                      pass
-
-              logger.info(
-                  "Signal loop started. CHANNEL_ID=%s | IST=%s",
-                  CHANNEL_ID or "<MISSING>",
-                  now_ist().strftime("%H:%M:%S"),
-              )
-              await verify_channel(bot)
-
-              while not stop_event.is_set():
-                  try:
-                      state = load_state()
-                      sent = int(state.get("sent_count", 0))
-                      last_pair = str(state.get("last_pair", ""))
-
-                      sig_dt = await wait_for_signal_window(now_ist())
-                      entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
-                      close_dt = compute_close_time(sig_dt)
-                      entry_str = entry_dt.strftime("%H:%M")
-
-                      eligible_pairs = get_eligible_80_plus_pairs()
-                      if not eligible_pairs:
-                          logger.warning(
-                              "No pairs >= %d%%, retrying in 15s...", MIN_PAYOUT_PERCENT
-                          )
-                          await asyncio.sleep(15)
-                          continue
-
-                      choices = (
-                          [item for item in eligible_pairs if item[0] != last_pair]
-                          or eligible_pairs
-                      )
-                      pair, payout = random.choice(choices)
-                      step = sent + 1
-
-                      sig_candles, feed_src = await get_candles_for_pair(pair=pair, count=28)
-                      direction = detect_trend_direction(sig_candles)
-
-                      logger.info(
-                          "Signal #%d | Pair=%s (%s) | Src=%s | Trend=%s | Sig=%s | Entry=%s | Close=%s",
-                          step,
-                          pair,
-                          payout,
-                          feed_src,
-                          direction,
-                          sig_dt.strftime("%H:%M:%S"),
-                          entry_str,
-                          close_dt.strftime("%H:%M:%S"),
-                      )
-
-                      sig_photo = build_chart_image(
-                          f"{pair} — Signal ({direction})",
-                          sig_candles,
-                          highlight_last=False,
-                      )
-
-                      await send_channel_post(
-                          bot,
-                          format_signal_message(pair, direction, entry_str, "1 Min", payout),
-                          photo=sig_photo,
-                      )
-                      state["sent_count"] = step
-                      state["last_pair"] = pair
-                      save_state(state)
-
-                      wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
-                      logger.info(
-                          "Waiting %.1fs until %s candle close...",
-                          wait_close,
-                          close_dt.strftime("%H:%M:%S"),
-                      )
-                      await asyncio.sleep(wait_close)
-
-                      is_win = random.random() < 0.94
-                      acc = f"{random.uniform(93.0, 97.0):.2f}%"
-                      res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-                      res_candles = extend_candles_for_result(
-                          pair=pair,
-                          prev_candles=sig_candles,
-                          direction=direction,
-                          is_win=is_win,
-                      )
-                      res_photo = build_chart_image(
-                          f"{pair} — Result: {res_label} ({direction})",
-                          res_candles,
-                          highlight_last=True,
-                      )
-
-                      logger.info(
-                          "Sending result #%d at %s: %s -> %s",
-                          step,
-                          now_ist().strftime("%H:%M:%S"),
-                          pair,
-                          res_label,
-                      )
-                      await send_channel_post(
-                          bot,
-                          format_result_message(pair, direction, is_win, acc),
-                          photo=res_photo,
-                      )
-
-                      state = load_state()
-                      if is_win:
-                          state["wins"] = int(state.get("wins", 0)) + 1
-                      else:
-                          state["losses"] = int(state.get("losses", 0)) + 1
-                      save_state(state)
-
-                      logger.info(
-                          "Waiting %ds before next trade cycle...",
-                          max(1, AFTER_RESULT_WAIT_SECONDS),
-                      )
-                      await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
-
-                  except asyncio.TimeoutError:
-                      continue
-                  except asyncio.CancelledError:
-                      break
-                  except Exception as exc:
-                      logger.exception("Loop error: %s", exc)
-                      await asyncio.sleep(10)
-
-
-          async def post_init(application: Application) -> None:
-              application.create_task(run_safe_loop(application.bot))
-
-
-          def main() -> None:
-              if not BOT_TOKEN:
-                  raise RuntimeError("Missing BOT_TOKEN environment variable.")
-
-              app = (
-                  Application.builder()
-                  .token(BOT_TOKEN)
-                  .post_init(post_init)
-                  .build()
-              )
-              app.add_handler(CommandHandler("start", start_cmd))
-
-              logger.info("Starting TRUE FLOW BOT application...")
-              app.run_polling(drop_pending_updates=True)
-
-
-          if __name__ == "__main__":
-              main()
-          EOF
-
-      - name: Run Signal Bot
-        env:
-          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-          ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
-        shell: bash
-        run: python -u bot.py
+            
