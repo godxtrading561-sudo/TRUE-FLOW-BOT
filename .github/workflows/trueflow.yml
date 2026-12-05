@@ -215,15 +215,32 @@ jobs:
               return stitch_candles(rows, scale), "MARKET FEED"
 
 
+          def _sma(values: list[float], period: int) -> list[float]:
+              out = []
+              for i in range(len(values)):
+                  win = values[max(0, i - period + 1) : i + 1]
+                  out.append(sum(win) / len(win))
+              return out
+
+
           def make_chart(title: str, candles, highlight_last: bool = False, is_win: bool = True) -> BytesIO:
-              fig, ax = plt.subplots(figsize=(9.0, 4.4), dpi=160)
+              fig, (ax, ax_vol) = plt.subplots(
+                  2,
+                  1,
+                  figsize=(9.0, 4.8),
+                  dpi=160,
+                  sharex=True,
+                  gridspec_kw={"height_ratios": [4.2, 1.0], "hspace": 0.06},
+              )
               bg = "#0b0e17"
               panel_bg = "#0f1422"
               fig.patch.set_facecolor(bg)
               ax.set_facecolor(panel_bg)
+              ax_vol.set_facecolor(panel_bg)
 
               lows = [c[2] for c in candles]
               highs = [c[1] for c in candles]
+              closes = [c[3] for c in candles]
               span = max(max(highs) - min(lows), 1e-6)
               ax.set_ylim(min(lows) - span * 0.08, max(highs) + span * 0.08)
               ax.set_xlim(-0.8, len(candles) + 0.4)
@@ -232,26 +249,48 @@ jobs:
               ax.yaxis.get_major_formatter().set_useOffset(False)
               ax.tick_params(axis="y", colors="#94a3b8", labelsize=8)
               ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+              ax_vol.tick_params(axis="both", which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
 
               last_price = candles[-1][3]
               ax.axhline(last_price, color="#38bdf8", linestyle=":", linewidth=1.0, alpha=0.75, zorder=1)
+
+              xs = list(range(len(candles)))
+              sma_fast = _sma(closes, 5)
+              sma_slow = _sma(closes, 12)
+              ax.plot(xs, sma_fast, color="#facc15", linewidth=1.15, alpha=0.88, zorder=4)
+              ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.88, zorder=4)
 
               for idx, (o, h, l, c) in enumerate(candles):
                   bull = c >= o
                   col = "#16a34a" if bull else "#ef4444"
                   wick_col = "#22c55e" if bull else "#f87171"
                   ax.plot([idx, idx], [l, h], color=wick_col, linewidth=1.35, zorder=2)
+                  body_h = max(abs(c - o), span * 0.006)
                   ax.add_patch(
                       Rectangle(
                           (idx - 0.32, min(o, c)),
                           0.64,
-                          max(abs(c - o), span * 0.006),
+                          body_h,
                           facecolor=col,
                           edgecolor=col,
                           linewidth=0.8,
                           zorder=3,
                       )
                   )
+                  vol_h = max(0.15, (abs(c - o) / span) * 6.0 + ((h - l) / span) * 1.5)
+                  ax_vol.add_patch(
+                      Rectangle(
+                          (idx - 0.28, 0.0),
+                          0.56,
+                          vol_h,
+                          facecolor=col,
+                          edgecolor=col,
+                          linewidth=0.5,
+                          alpha=0.85,
+                      )
+                  )
+
+              ax_vol.set_ylim(0.0, 2.2)
 
               if highlight_last and candles:
                   last_idx = len(candles) - 1
@@ -271,10 +310,11 @@ jobs:
                   )
 
               ax.set_title(title, loc="left", color="#f1f5f9", fontsize=10, fontweight="bold", pad=10)
-              for sp in ["top", "left"]:
-                  ax.spines[sp].set_visible(False)
-              for sp in ["right", "bottom"]:
-                  ax.spines[sp].set_color("#1e293b")
+              for axis in (ax, ax_vol):
+                  for sp in ["top", "left"]:
+                      axis.spines[sp].set_visible(False)
+                  for sp in ["right", "bottom"]:
+                      axis.spines[sp].set_color("#1e293b")
               ax.grid(axis="y", color="#1e293b", linestyle="--", linewidth=0.6, alpha=0.65)
 
               plt.tight_layout()
@@ -420,35 +460,4 @@ jobs:
                       res_candles = list(candles) + [next_c]
 
                       res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-                      res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
-                      await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
-
-                      state = load_state()
-                      if is_win:
-                          state["wins"] = int(state.get("wins", 0)) + 1
-                      else:
-                          state["losses"] = int(state.get("losses", 0)) + 1
-                      save_state(state)
-
-                      await asyncio.sleep(45)
-                  except asyncio.CancelledError:
-                      break
-                  except Exception as exc:
-                      logger.exception("Loop error: %s", exc)
-                      await asyncio.sleep(10)
-
-
-          async def runner() -> None:
-              req = HTTPXRequest(connection_pool_size=8, connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0)
-              bot = Bot(token=BOT_TOKEN, request=req)
-              async with bot:
-                  await run_loop(bot)
-
-
-          if __name__ == "__main__":
-              if not BOT_TOKEN:
-                  raise RuntimeError("Missing BOT_TOKEN")
-              logger.info("Starting TRUE FLOW BOT...")
-              asyncio.run(runner())
-          EOF
-          python -u bot.py
+                      res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highli
