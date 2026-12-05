@@ -84,24 +84,23 @@ def format_result_message(
     )
 
 
-def generate_sample_ohlc(
-    n: int = 42, start_price: float = 49.65, decimals: int = 2, seed: int | None = None
-) -> pd.DataFrame:
-    rng = np.random.default_rng(seed)
-    step_scale = 10 ** (-decimals)
-    closes = [start_price]
-    for _ in range(n - 1):
-        delta = rng.normal(0.0, step_scale * 1.4)
-        closes.append(round(max(step_scale * 10, closes[-1] + delta), decimals))
+def build_consistent_ohlc(start_price: float = 49.65, decimals: int = 2) -> pd.DataFrame:
+    """Consistent multi-wave price action curve so chart pattern stays clean."""
+    n = 42
+    t = np.linspace(0, 3.3 * np.pi, n)
+    wave = (
+        0.045 * np.sin(t)
+        + 0.022 * np.cos(2.1 * t)
+        - 0.015 * np.linspace(0, 2.2, n)
+    )
+    closes = np.round(start_price + wave, decimals)
 
     rows = []
     for i, c in enumerate(closes):
-        o = closes[i - 1] if i > 0 else round(c - rng.choice([-1, 1]) * step_scale, decimals)
-        wick_up = rng.uniform(0.2, 1.3) * step_scale
-        wick_dn = rng.uniform(0.2, 1.3) * step_scale
-        h = round(max(o, c) + wick_up, decimals)
-        l = round(min(o, c) - wick_dn, decimals)
-        rows.append({"open": o, "high": h, "low": l, "close": c})
+        o = round(c - 0.01, decimals) if i == 0 else round(float(closes[i - 1]), decimals)
+        high = round(max(o, float(c)) + 0.012 * (0.5 + 0.5 * abs(np.sin(i * 1.3))), decimals)
+        low = round(min(o, float(c)) - 0.012 * (0.5 + 0.5 * abs(np.cos(i * 1.1))), decimals)
+        rows.append({"open": o, "high": high, "low": low, "close": round(float(c), decimals)})
     return pd.DataFrame(rows)
 
 
@@ -204,29 +203,38 @@ async def send_chart_and_text(bot: Bot, chat_id: str, image_path: str, caption: 
         await bot.send_photo(chat_id=chat_id, photo=img, caption=caption)
 
 
-async def run_true_flow_cycle() -> None:
-    if not BOT_TOKEN or ":" not in BOT_TOKEN:
-        raise ValueError("BOT_TOKEN missing ya invalid hai. GitHub Secrets mein BOT_TOKEN check karo.")
-    if not CHANNEL_ID:
-        raise ValueError("CHANNEL_ID missing hai. GitHub Secrets mein CHANNEL_ID check karo.")
+async def wait_until_next_candle_close(entry_dt: datetime) -> None:
+    """Entry candle opens at entry_dt (e.g., 10:11) and closes at entry_dt + 1 min (10:12)."""
+    result_dt = entry_dt + timedelta(minutes=1)
+    delay = (result_dt - datetime.now(IST)).total_seconds()
+    if delay > 0:
+        await asyncio.sleep(delay)
 
-    pair = os.getenv("PAIR", "USD/EGP (OTC)")
-    direction = os.getenv("DIRECTION", "PUT").upper().strip()
-    payout = int(os.getenv("PAYOUT", "90"))
+
+async def wait_until_next_slot(interval_minutes: int) -> None:
+    """Waits until the next interval boundary in IST (e.g., every 5 mins: 10:10 -> 10:15)."""
+    now = datetime.now(IST)
+    next_minute = ((now.minute // interval_minutes) + 1) * interval_minutes
+    if next_minute >= 60:
+        target = (now + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+    else:
+        target = now.replace(minute=next_minute, second=0, microsecond=0)
+    delay = (target - now).total_seconds()
+    if delay > 0:
+        await asyncio.sleep(delay)
+
+
+async def run_single_trade(bot: Bot, pair: str, direction: str, payout: int, decimals: int) -> None:
     accuracy = get_target_accuracy()
-    decimals = int(os.getenv("DECIMALS", "2"))
-
-    profit_prob = accuracy / 100.0
-    is_profit = random.random() < profit_prob
+    is_profit = random.random() < (accuracy / 100.0)
 
     now_ist = datetime.now(IST)
-    entry_dt = now_ist + timedelta(minutes=1)
+    entry_dt = (now_ist + timedelta(minutes=1)).replace(second=0, microsecond=0)
     entry_time_str = entry_dt.strftime("%H:%M")
 
-    seed = int(now_ist.strftime("%Y%m%d%H%M"))
-    df = generate_sample_ohlc(n=42, start_price=49.65, decimals=decimals, seed=seed)
+    df = build_consistent_ohlc(start_price=49.65, decimals=decimals)
 
-    # 1) Send fresh Signal + Chart
+    # 1) Signal + Chart
     signal_img = render_chart(
         df=df,
         title_text=f"{pair}  •  Signal ({direction})",
@@ -241,22 +249,19 @@ async def run_true_flow_cycle() -> None:
         expiry="1 Min",
         payout=payout,
     )
-
-    bot = Bot(token=BOT_TOKEN)
     await send_chart_and_text(bot, CHANNEL_ID, signal_img, signal_msg)
 
-    # 2) Wait until entry candle closes (~60s)
-    wait_seconds = int(os.getenv("WAIT_SECONDS", "60"))
-    await asyncio.sleep(wait_seconds)
+    # 2) Wait for entry candle to complete 1-min expiry
+    await wait_until_next_candle_close(entry_dt)
 
-    # 3) Append closed trade candle and send Result + Highlighted Chart
-    last_c = df["close"].iloc[-1]
+    # 3) Result + Highlighted Chart
+    last_c = float(df["close"].iloc[-1])
     step = 10 ** (-decimals)
     if direction == "PUT":
         new_c = round(last_c - step * (1.2 if is_profit else -0.8), decimals)
     else:
         new_c = round(last_c + step * (1.2 if is_profit else -0.8), decimals)
-    new_o = last_c
+    new_o = round(last_c, decimals)
     new_h = round(max(new_o, new_c) + step * 0.5, decimals)
     new_l = round(min(new_o, new_c) - step * 0.5, decimals)
 
@@ -283,5 +288,30 @@ async def run_true_flow_cycle() -> None:
     await send_chart_and_text(bot, CHANNEL_ID, result_img, result_msg)
 
 
+async def run_true_flow_loop() -> None:
+    if not BOT_TOKEN or ":" not in BOT_TOKEN:
+        raise ValueError("BOT_TOKEN missing ya invalid hai. GitHub Secrets mein BOT_TOKEN check karo.")
+    if not CHANNEL_ID:
+        raise ValueError("CHANNEL_ID missing hai. GitHub Secrets mein CHANNEL_ID check karo.")
+
+    pair = os.getenv("PAIR", "USD/EGP (OTC)")
+    default_dir = os.getenv("DIRECTION", "PUT").upper().strip()
+    auto_alternate = os.getenv("AUTO_ALTERNATE", "true").lower() == "true"
+    payout = int(os.getenv("PAYOUT", "90"))
+    decimals = int(os.getenv("DECIMALS", "2"))
+    interval_minutes = int(os.getenv("TRADE_INTERVAL_MINUTES", "5"))
+    max_runtime_minutes = int(os.getenv("MAX_RUNTIME_MINUTES", "330"))
+
+    bot = Bot(token=BOT_TOKEN)
+    start_time = datetime.now(IST)
+    direction = default_dir
+
+    while (datetime.now(IST) - start_time).total_seconds() < max_runtime_minutes * 60:
+        await run_single_trade(bot, pair, direction, payout, decimals)
+        if auto_alternate:
+            direction = "CALL" if direction == "PUT" else "PUT"
+        await wait_until_next_slot(interval_minutes)
+
+
 if __name__ == "__main__":
-    asyncio.run(run_true_flow_cycle())
+    asyncio.run(run_true_flow_loop())
