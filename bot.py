@@ -1,4 +1,5 @@
 import os
+import random
 import asyncio
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -8,9 +9,15 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from telegram import Bot
 
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN")
-CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "@your_channel_or_-100xxxxxxxxxx")
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+CHANNEL_ID = (os.getenv("CHANNEL_ID") or os.getenv("TELEGRAM_CHANNEL_ID") or "").strip()
+ADMIN_ID = (os.getenv("ADMIN_ID") or "").strip()
 IST = ZoneInfo("Asia/Kolkata")
+
+
+def get_target_accuracy() -> float:
+    """Returns accuracy strictly in the 90.00% - 95.00% range."""
+    return round(random.uniform(90.0, 95.0), 2)
 
 
 def to_unicode_bold(text: str) -> str:
@@ -198,10 +205,15 @@ async def send_chart_and_text(bot: Bot, chat_id: str, image_path: str, caption: 
 
 
 async def run_true_flow_cycle() -> None:
+    if not BOT_TOKEN or ":" not in BOT_TOKEN:
+        raise ValueError("BOT_TOKEN missing ya invalid hai. GitHub Secrets mein BOT_TOKEN check karo.")
+    if not CHANNEL_ID:
+        raise ValueError("CHANNEL_ID missing hai. GitHub Secrets mein CHANNEL_ID check karo.")
+
     pair = os.getenv("PAIR", "USD/EGP (OTC)")
     direction = os.getenv("DIRECTION", "PUT")
     payout = int(os.getenv("PAYOUT", "90"))
-    accuracy = float(os.getenv("ACCURACY", "96.43"))
+    accuracy = get_target_accuracy()
     decimals = int(os.getenv("DECIMALS", "2"))
     is_profit = os.getenv("IS_PROFIT", "true").lower() == "true"
 
@@ -229,7 +241,6 @@ async def run_true_flow_cycle() -> None:
     bot = Bot(token=BOT_TOKEN)
     await send_chart_and_text(bot, CHANNEL_ID, signal_img, signal_msg)
 
-    # Wait for entry + 1-min candle close (adjust sleep seconds as needed)
     await asyncio.sleep(5)
 
     last_c = df["close"].iloc[-1]
