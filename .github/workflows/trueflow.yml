@@ -2,6 +2,7 @@ name: True Flow Bot
 
 on:
   schedule:
+    # Runs every 5 minutes (UTC)
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
@@ -33,5 +34,5 @@ jobs:
           DIRECTION: "PUT"
           PAYOUT: "90"
           DECIMALS: "2"
-          IS_PROFIT: "true"
+          WAIT_SECONDS: "60"
         run: python bot.py
