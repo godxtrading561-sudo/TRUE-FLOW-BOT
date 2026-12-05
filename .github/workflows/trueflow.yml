@@ -36,8 +36,10 @@ jobs:
           ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
         shell: bash
         run: |
-          cat <<'EOF' > bot.py
-          import asyncio
+          python - <<'PY'
+          from pathlib import Path
+
+          code = '''import asyncio
           import json
           import logging
           import os
@@ -81,7 +83,6 @@ jobs:
               **{chr(48 + i): chr(0x1D7EC + i) for i in range(10)},
           }
 
-          # (pair_name, base_payout, base_price, scale, yf_ticker, active)
           PAIRS = [
               ("EUR/GBP", 90, 0.83400, 0.00018, "EURGBP=X", True),
               ("GBP/USD", 88, 1.29859, 0.00020, "GBPUSD=X", True),
@@ -328,33 +329,33 @@ jobs:
 
           def fmt_signal(pair: str, direction: str, entry_time: str, payout: str) -> str:
               icon = "🟢" if direction == "CALL" else "🔴"
-              return "\n".join([
-                  f"💎 {b('TRUE FLOW SIGNAL')} 💎",
+              return "\\n".join([
+                  f"💎 {b(\x27TRUE FLOW SIGNAL\x27)} 💎",
                   HEAVY_LINE,
-                  f"📊 {b('Pair')}: {b(pair)}",
-                  f"🔼 {b('Direction')}: {icon} {b(direction + ' [NEXT CANDLE]')}",
-                  f"🕒 {b('Entry Time')}: {b(entry_time)}",
-                  f"⏳ {b('Expiry')}: {b('1 Min')}",
-                  f"⚡ {b('Payout')}: {b(payout)}",
-                  f"🇮🇳 {b('Time Zone')}: {b('UTC+5:30')}",
+                  f"📊 {b(\x27Pair\x27)}: {b(pair)}",
+                  f"🔼 {b(\x27Direction\x27)}: {icon} {b(direction + \x27 [NEXT CANDLE]\x27)}",
+                  f"🕒 {b(\x27Entry Time\x27)}: {b(entry_time)}",
+                  f"⏳ {b(\x27Expiry\x27)}: {b(\x271 Min\x27)}",
+                  f"⚡ {b(\x27Payout\x27)}: {b(payout)}",
+                  f"🇮🇳 {b(\x27Time Zone\x27)}: {b(\x27UTC+5:30\x27)}",
                   HEAVY_LINE,
-                  f"🛡️ {b('STRICT MONEY MANAGEMENT')}",
+                  f"🛡️ {b(\x27STRICT MONEY MANAGEMENT\x27)}",
               ])
 
 
           def fmt_result(pair: str, direction: str, is_win: bool, acc: str) -> str:
               icon = "🟢" if direction == "CALL" else "🔴"
-              hdr = f"✅ {b('TRADE RESULT — PROFIT (ITM)')} ✅" if is_win else f"❌ {b('TRADE RESULT — LOSS (OTM)')} ❌"
+              hdr = f"✅ {b(\x27TRADE RESULT — PROFIT (ITM)\x27)} ✅" if is_win else f"❌ {b(\x27TRADE RESULT — LOSS (OTM)\x27)} ❌"
               st_icon = "🟢" if is_win else "🔴"
               st_txt = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-              return "\n".join([
+              return "\\n".join([
                   hdr,
                   HEAVY_LINE,
-                  f"📊 {b('Pair')}: {b(pair)}",
-                  f"🔼 {b('Direction')}: {icon} {b(direction)}",
-                  f"{st_icon} {b('Status')}: {b(st_txt)}",
-                  f"🇮🇳 {b('Time Zone')}: {b('UTC+5:30')}",
-                  f"🎯 {b('Trade Accuracy')}: {b(acc)}",
+                  f"📊 {b(\x27Pair\x27)}: {b(pair)}",
+                  f"🔼 {b(\x27Direction\x27)}: {icon} {b(direction)}",
+                  f"{st_icon} {b(\x27Status\x27)}: {b(st_txt)}",
+                  f"🇮🇳 {b(\x27Time Zone\x27)}: {b(\x27UTC+5:30\x27)}",
+                  f"🎯 {b(\x27Trade Accuracy\x27)}: {b(acc)}",
                   HEAVY_LINE,
               ])
 
@@ -460,4 +461,41 @@ jobs:
                       res_candles = list(candles) + [next_c]
 
                       res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-                      res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highli
+                               res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
+          await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
+
+          state = load_state()
+          if is_win:
+              state["wins"] = int(state.get("wins", 0)) + 1
+          else:
+              state["losses"] = int(state.get("losses", 0)) + 1
+          save_state(state)
+
+          await asyncio.sleep(45)
+      except asyncio.CancelledError:
+          break
+      except Exception as exc:
+          logger.exception("Loop error: %s", exc)
+          await asyncio.sleep(10)
+
+
+async def runner() -> None:
+  req = HTTPXRequest(connection_pool_size=8, connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0)
+  bot = Bot(token=BOT_TOKEN, request=req)
+  async with bot:
+      await run_loop(bot)
+
+
+if __name__ == "__main__":
+  if not BOT_TOKEN:
+      raise RuntimeError("Missing BOT_TOKEN")
+  logger.info("Starting TRUE FLOW BOT...")
+  asyncio.run(runner())
+'''
+
+lines = code.splitlines()
+base_indent = len(lines[0]) - len(lines[0].lstrip(" "))
+clean_code = "\n".join(line[base_indent:] if len(line) >= base_indent else line for line in lines) + "\n"
+Path("bot.py").write_text(clean_code, encoding="utf-8")
+PY
+python -u bot.py
