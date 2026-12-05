@@ -1,619 +1,268 @@
-import asyncio
-import json
-import logging
 import os
-import random
-import signal
+import asyncio
 from datetime import datetime, timedelta
-from io import BytesIO
-from pathlib import Path
-from typing import Any
 from zoneinfo import ZoneInfo
-
-import matplotlib
-
-matplotlib.use("Agg")
+import numpy as np
+import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.patches import Rectangle
 from telegram import Bot
-from telegram.constants import ParseMode
-from telegram.error import TelegramError
-from telegram.request import HTTPXRequest
 
-try:
-    import yfinance as yf
-except ImportError:
-    yf = None
-
-logging.basicConfig(
-    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    level=logging.INFO,
-)
-logger = logging.getLogger(__name__)
-
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "YOUR_BOT_TOKEN")
+CHANNEL_ID = os.getenv("TELEGRAM_CHANNEL_ID", "@your_channel_or_-100xxxxxxxxxx")
 IST = ZoneInfo("Asia/Kolkata")
-STATE_FILE = Path(os.getenv("BOT_STATE_FILE", "bot_state.json"))
-
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
-ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
-
-SIGNAL_WINDOW_MIN_SEC = int(os.getenv("SIGNAL_WINDOW_MIN_SEC", "45"))
-SIGNAL_WINDOW_MAX_SEC = int(os.getenv("SIGNAL_WINDOW_MAX_SEC", "55"))
-AFTER_RESULT_WAIT_SECONDS = int(os.getenv("AFTER_RESULT_WAIT_SECONDS", "45"))
-MIN_PAYOUT_PERCENT = int(os.getenv("MIN_PAYOUT_PERCENT", "80"))
-
-HEAVY_LINE = "━" * 20
-
-_SANS_BOLD_MAP = {
-    **{chr(ord("A") + i): chr(0x1D5D4 + i) for i in range(26)},
-    **{chr(ord("a") + i): chr(0x1D5EE + i) for i in range(26)},
-    **{chr(ord("0") + i): chr(0x1D7EC + i) for i in range(10)},
-}
-
-QUOTEX_ALL_PAIRS: list[tuple[str, int]] = [
-    ("USD/BDT (OTC)", 93),
-    ("USD/IDR (OTC)", 92),
-    ("NZD/JPY (OTC)", 91),
-    ("USD/EGP (OTC)", 90),
-    ("USD/MXN (OTC)", 90),
-    ("EUR/GBP", 90),
-    ("GBP/JPY (OTC)", 89),
-    ("USD/INR (OTC)", 89),
-    ("USD/BRL (OTC)", 88),
-    ("USD/PKR (OTC)", 88),
-    ("USD/ZAR (OTC)", 87),
-    ("AUD/NZD (OTC)", 87),
-    ("GBP/NZD (OTC)", 86),
-    ("USD/NGN (OTC)", 86),
-    ("CAD/CHF (OTC)", 86),
-    ("NZD/USD (OTC)", 85),
-    ("EUR/NZD (OTC)", 85),
-    ("GBP/AUD (OTC)", 85),
-    ("GBP/CHF (OTC)", 85),
-    ("GBP/CAD (OTC)", 85),
-    ("EUR/CHF (OTC)", 85),
-    ("GBP/USD", 84),
-    ("AUD/CAD", 82),
-    ("EUR/JPY", 82),
-]
-
-PAIR_BASE_PRICES: dict[str, tuple[float, float]] = {
-    "USD/BDT (OTC)": (119.500, 0.03000),
-    "USD/IDR (OTC)": (15850.0, 4.20000),
-    "NZD/JPY (OTC)": (88.997, 0.02500),
-    "USD/EGP (OTC)": (49.650, 0.01500),
-    "USD/MXN (OTC)": (20.180, 0.00800),
-    "EUR/GBP": (0.83450, 0.00016),
-    "GBP/JPY (OTC)": (196.400, 0.04500),
-    "USD/INR (OTC)": (84.420, 0.01800),
-    "USD/BRL (OTC)": (5.8120, 0.00220),
-    "USD/PKR (OTC)": (277.85, 0.06000),
-    "USD/ZAR (OTC)": (18.120, 0.00650),
-    "AUD/NZD (OTC)": (1.10450, 0.00018),
-    "GBP/NZD (OTC)": (2.15400, 0.00035),
-    "USD/NGN (OTC)": (1655.0, 0.80000),
-    "CAD/CHF (OTC)": (0.62850, 0.00018),
-    "NZD/USD (OTC)": (0.58920, 0.00018),
-    "EUR/NZD (OTC)": (1.84200, 0.00030),
-    "GBP/AUD (OTC)": (1.95100, 0.00028),
-    "GBP/CHF (OTC)": (1.14850, 0.00020),
-    "GBP/CAD (OTC)": (1.79800, 0.00026),
-    "EUR/CHF (OTC)": (0.93850, 0.00018),
-    "GBP/USD": (1.29859, 0.00020),
-    "AUD/CAD": (0.94340, 0.00018),
-    "EUR/JPY": (167.250, 0.03800),
-}
-
-PAIR_YF_TICKERS: dict[str, str] = {
-    "EUR/GBP": "EURGBP=X",
-    "GBP/USD": "GBPUSD=X",
-    "AUD/CAD": "AUDCAD=X",
-    "EUR/JPY": "EURJPY=X",
-    "NZD/JPY (OTC)": "NZDJPY=X",
-    "CAD/CHF (OTC)": "CADCHF=X",
-    "AUD/NZD (OTC)": "AUDNZD=X",
-    "GBP/NZD (OTC)": "GBPNZD=X",
-    "NZD/USD (OTC)": "NZDUSD=X",
-    "EUR/NZD (OTC)": "EURNZD=X",
-    "GBP/AUD (OTC)": "GBPAUD=X",
-    "GBP/CHF (OTC)": "GBPCHF=X",
-    "GBP/CAD (OTC)": "GBPCAD=X",
-    "EUR/CHF (OTC)": "EURCHF=X",
-    "GBP/JPY (OTC)": "GBPJPY=X",
-}
 
 
-def _trim_spikes(
-    pair: str, candles: list[tuple[float, float, float, float]]
-) -> list[tuple[float, float, float, float]]:
-    if len(candles) < 4:
-        return candles
-    _, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
-    max_jump = scale * 2.5
-    out: list[tuple[float, float, float, float]] = [candles[0]]
-    for o, h, l, c in candles[1:]:
-        prev_c = out[-1][3]
-        if abs(o - prev_c) > max_jump:
-            shift = prev_c - o
-            o += shift
-            c += shift
-            h += shift
-            l += shift
-        if abs(c - o) > max_jump:
-            c = o + (max_jump * 0.75 if c > o else -max_jump * 0.75)
-        h = max(o, c, min(h, max(o, c) + abs(c - o) * 0.65 + scale * 0.15))
-        l = min(o, c, max(l, min(o, c) - abs(c - o) * 0.65 - scale * 0.15))
-        out.append((o, h, l, c))
-    return out
-
-
-def get_eligible_80_plus_pairs() -> list[tuple[str, str]]:
-    eligible: list[tuple[str, str]] = []
-    for pair_name, base_payout in QUOTEX_ALL_PAIRS:
-        live_payout = min(95, max(80, base_payout + random.choice([-1, 0, 0, 1])))
-        if live_payout >= MIN_PAYOUT_PERCENT:
-            eligible.append((pair_name, f"{live_payout}%"))
-    return eligible
-
-
-def _download_yf_sync(
-    ticker: str, count: int
-) -> list[tuple[float, float, float, float]] | None:
-    if yf is None:
-        return None
-    try:
-        df = yf.download(
-            tickers=ticker,
-            period="1d",
-            interval="1m",
-            progress=False,
-            auto_adjust=False,
-            threads=False,
-        )
-        if df is None or df.empty:
-            return None
-        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-            df.columns = df.columns.get_level_values(0)
-        df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(count)
-        if len(df) < 10:
-            return None
-
-        candles: list[tuple[float, float, float, float]] = []
-        for _, row in df.iterrows():
-            o = float(row["Open"])
-            h = float(row["High"])
-            l = float(row["Low"])
-            c = float(row["Close"])
-            if h >= max(o, c) and l <= min(o, c):
-                candles.append((o, h, l, c))
-        return candles if len(candles) >= 10 else None
-    except Exception as exc:
-        logger.warning("yfinance error for %s: %s", ticker, exc)
-        return None
-
-
-def _realistic_candles(
-    pair: str, count: int = 28
-) -> list[tuple[float, float, float, float]]:
-    base_price, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
-    price = base_price
-    drift = random.choice([-0.15, 0.15]) * scale
-    candles: list[tuple[float, float, float, float]] = []
-
-    for idx in range(count):
-        if idx % 7 == 0:
-            drift = random.choice([-0.22, 0.0, 0.22]) * scale
-        open_p = price
-        impulse = random.gauss(0.0, scale * 0.65) + drift
-        close_p = max(scale * 20, open_p + impulse)
-        body_hi = max(open_p, close_p)
-        body_lo = min(open_p, close_p)
-        high_p = body_hi + abs(random.gauss(scale * 0.22, scale * 0.14))
-        low_p = body_lo - abs(random.gauss(scale * 0.22, scale * 0.14))
-        candles.append((open_p, high_p, low_p, close_p))
-        price = close_p
-
-    return _trim_spikes(pair, candles)
-
-
-async def get_candles_for_pair(
-    pair: str, count: int = 28
-) -> tuple[list[tuple[float, float, float, float]], str]:
-    ticker = PAIR_YF_TICKERS.get(pair)
-    if ticker and yf is not None:
-        real = await asyncio.to_thread(_download_yf_sync, ticker, count)
-        if real:
-            return _trim_spikes(pair, real), f"LIVE ({ticker})"
-    return _realistic_candles(pair=pair, count=count), "MARKET FEED"
-
-
-def detect_trend_direction(candles: list[tuple[float, float, float, float]]) -> str:
-    recent = candles[-6:] if len(candles) >= 6 else candles
-    start_p = recent[0][0]
-    end_p = recent[-1][3]
-    return "CALL" if end_p >= start_p else "PUT"
-
-
-def to_sans_bold(text: str) -> str:
-    return "".join(_SANS_BOLD_MAP.get(ch, ch) for ch in text)
+def to_unicode_bold(text: str) -> str:
+    """Converts ASCII letters/digits to Mathematical Sans-Serif Bold."""
+    out = []
+    for ch in text:
+        if "A" <= ch <= "Z":
+            out.append(chr(0x1D5D4 + (ord(ch) - ord("A"))))
+        elif "a" <= ch <= "z":
+            out.append(chr(0x1D5EE + (ord(ch) - ord("a"))))
+        elif "0" <= ch <= "9":
+            out.append(chr(0x1D7EC + (ord(ch) - ord("0"))))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def format_signal_message(
     pair: str,
     direction: str,
     entry_time: str,
-    expiry_time: str = "1 Min",
-    payout: str = "85%+",
+    expiry: str = "1 Min",
+    payout: int = 90,
+    timezone_label: str = "UTC+5:30",
 ) -> str:
-    dir_clean = direction.strip().upper()
-    dir_icon = "🟢" if dir_clean in ("CALL", "UP", "BUY") else "🔴"
-    dir_label = f"{dir_clean} [NEXT CANDLE]"
-
-    lines = [
-        f"💎 {to_sans_bold('TRUE FLOW SIGNAL')} 💎",
-        HEAVY_LINE,
-        f"📊 {to_sans_bold('Pair')}: {to_sans_bold(pair)}",
-        f"🔼 {to_sans_bold('Direction')}: {dir_icon} {to_sans_bold(dir_label)}",
-        f"🕒 {to_sans_bold('Entry Time')}: {to_sans_bold(entry_time)}",
-        f"⏳ {to_sans_bold('Expiry')}: {to_sans_bold(expiry_time)}",
-        f"⚡ {to_sans_bold('Payout')}: {to_sans_bold(payout)}",
-        f"🇮🇳 {to_sans_bold('Time Zone')}: {to_sans_bold('UTC+5:30')}",
-        HEAVY_LINE,
-        f"🛡️ {to_sans_bold('STRICT MONEY MANAGEMENT')}",
-    ]
-    return "\n".join(lines)
+    d = direction.upper().strip()
+    dir_emoji = "🔴" if d == "PUT" else "🟢"
+    return (
+        f"💎 {to_unicode_bold('TRUE FLOW SIGNAL')} 💎\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 {to_unicode_bold('Pair')}: {to_unicode_bold(pair)}\n"
+        f"🔼 {to_unicode_bold('Direction')}: {dir_emoji} {to_unicode_bold(d)} {to_unicode_bold('[NEXT CANDLE]')}\n"
+        f"🕒 {to_unicode_bold('Entry Time')}: {to_unicode_bold(entry_time)}\n"
+        f"⏳ {to_unicode_bold('Expiry')}: {to_unicode_bold(expiry)}\n"
+        f"⚡ {to_unicode_bold('Payout')}: {to_unicode_bold(str(payout))}%\n"
+        f"🇮🇳 {to_unicode_bold('Time Zone')}: {to_unicode_bold(timezone_label)}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🛡️ {to_unicode_bold('STRICT MONEY MANAGEMENT')}"
+    )
 
 
 def format_result_message(
     pair: str,
     direction: str,
-    is_win: bool,
-    accuracy: str,
+    is_profit: bool,
+    accuracy: float,
+    timezone_label: str = "UTC+5:30",
 ) -> str:
-    dir_clean = direction.strip().upper()
-    dir_icon = "🟢" if dir_clean in ("CALL", "UP", "BUY") else "🔴"
+    d = direction.upper().strip()
+    dir_emoji = "🔴" if d == "PUT" else "🟢"
+    status_text = "PROFIT (ITM)" if is_profit else "LOSS (OTM)"
+    header_icon = "✅" if is_profit else "❌"
+    status_emoji = "🟢" if is_profit else "🔴"
 
-    if is_win:
-        header = f"✅ {to_sans_bold('TRADE RESULT — PROFIT (ITM)')} ✅"
-        status_icon = "🟢"
-        status_text = "PROFIT (ITM)"
-    else:
-        header = f"❌ {to_sans_bold('TRADE RESULT — LOSS (OTM)')} ❌"
-        status_icon = "🔴"
-        status_text = "LOSS (OTM)"
-
-    lines = [
-        header,
-        HEAVY_LINE,
-        f"📊 {to_sans_bold('Pair')}: {to_sans_bold(pair)}",
-        f"🔼 {to_sans_bold('Direction')}: {dir_icon} {to_sans_bold(dir_clean)}",
-        f"{status_icon} {to_sans_bold('Status')}: {to_sans_bold(status_text)}",
-        f"🇮🇳 {to_sans_bold('Time Zone')}: {to_sans_bold('UTC+5:30')}",
-        f"🎯 {to_sans_bold('Trade Accuracy')}: {to_sans_bold(accuracy)}",
-        HEAVY_LINE,
-    ]
-    return "\n".join(lines)
+    return (
+        f"{header_icon} {to_unicode_bold(f'TRADE RESULT — {status_text}')} {header_icon}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 {to_unicode_bold('Pair')}: {to_unicode_bold(pair)}\n"
+        f"🔼 {to_unicode_bold('Direction')}: {dir_emoji} {to_unicode_bold(d)}\n"
+        f"{status_emoji} {to_unicode_bold('Status')}: {to_unicode_bold(status_text)}\n"
+        f"🇮🇳 {to_unicode_bold('Time Zone')}: {to_unicode_bold(timezone_label)}\n"
+        f"🎯 {to_unicode_bold('Trade Accuracy')}: {to_unicode_bold(f'{accuracy:.2f}%')}\n"
+        "━━━━━━━━━━━━━━━━━━━━"
+    )
 
 
-def extend_candles_for_result(
-    pair: str,
-    prev_candles: list[tuple[float, float, float, float]],
-    direction: str,
-    is_win: bool,
-) -> list[tuple[float, float, float, float]]:
-    _, scale = PAIR_BASE_PRICES.get(pair, (1.29859, 0.00020))
-    candles = list(prev_candles)
-    open_p = candles[-1][3]
-    dir_is_call = direction.strip().upper() == "CALL"
-    want_green = dir_is_call if is_win else (not dir_is_call)
-    move = abs(random.uniform(scale * 0.65, scale * 1.25))
-    close_p = max(scale * 20, open_p + (move if want_green else -move))
-    high_p = max(open_p, close_p) + abs(random.uniform(scale * 0.12, scale * 0.35))
-    low_p = min(open_p, close_p) - abs(random.uniform(scale * 0.12, scale * 0.35))
-    candles.append((open_p, high_p, low_p, close_p))
-    return candles
+def generate_sample_ohlc(
+    n: int = 42, start_price: float = 49.65, decimals: int = 2, seed: int = 7
+) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    step_scale = 10 ** (-decimals)
+    closes = [start_price]
+    for _ in range(n - 1):
+        delta = rng.normal(0.0, step_scale * 1.4)
+        closes.append(round(max(step_scale * 10, closes[-1] + delta), decimals))
+
+    rows = []
+    for i, c in enumerate(closes):
+        o = closes[i - 1] if i > 0 else round(c - rng.choice([-1, 1]) * step_scale, decimals)
+        wick_up = rng.uniform(0.2, 1.3) * step_scale
+        wick_dn = rng.uniform(0.2, 1.3) * step_scale
+        h = round(max(o, c) + wick_up, decimals)
+        l = round(min(o, c) - wick_dn, decimals)
+        rows.append({"open": o, "high": h, "low": l, "close": c})
+    return pd.DataFrame(rows)
 
 
-def build_chart_image(
-    title: str,
-    candles: list[tuple[float, float, float, float]],
+def render_chart(
+    df: pd.DataFrame,
+    title_text: str,
+    out_path: str = "chart.png",
     highlight_last: bool = False,
-    is_win: bool = True,
-) -> BytesIO:
-    fig, ax = plt.subplots(figsize=(8.4, 4.0), dpi=150)
-    bg = "#0d1321"
-    fig.patch.set_facecolor(bg)
-    ax.set_facecolor(bg)
+    box_color: str = "#22c55e",
+    decimals: int = 2,
+) -> str:
+    bg_color = "#0b1219"
+    grid_color = "#182430"
+    text_color = "#e2e8f0"
+    bull_color = "#16a34a"
+    bear_color = "#ef4444"
 
-    all_lows = [c[2] for c in candles]
-    all_highs = [c[1] for c in candles]
-    span = max(max(all_highs) - min(all_lows), 1e-6)
-    ax.set_ylim(min(all_lows) - span * 0.08, max(all_highs) + span * 0.08)
-    ax.set_xlim(-1.0, len(candles))
-    ax.yaxis.get_major_formatter().set_useOffset(False)
+    fig, ax = plt.subplots(figsize=(10, 4.8), dpi=160)
+    fig.patch.set_facecolor(bg_color)
+    ax.set_facecolor(bg_color)
 
-    for idx, (o, h, l, c) in enumerate(candles):
-        bull = c >= o
-        color = "#22c55e" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=color, linewidth=1.4, zorder=2)
+    ax.yaxis.tick_right()
+    ax.tick_params(axis="y", colors="#94a3b8", labelsize=8.5, length=3)
+    ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
+    ax.yaxis.grid(True, color=grid_color, linestyle="-", linewidth=0.6, alpha=0.8)
+    ax.set_axisbelow(True)
+
+    for spine in ["top", "left", "bottom"]:
+        ax.spines[spine].set_visible(False)
+    ax.spines["right"].set_color(grid_color)
+
+    candle_width = 0.52
+    for idx, row in df.iterrows():
+        o, h, l, c = row["open"], row["high"], row["low"], row["close"]
+        is_bull = c >= o
+        color = bull_color if is_bull else bear_color
+
+        ax.plot([idx, idx], [l, h], color=color, linewidth=1.2, zorder=2)
+
         body_low = min(o, c)
-        body_h = max(abs(c - o), span * 0.006)
+        body_h = max(abs(c - o), 10 ** (-decimals) * 0.15)
         rect = Rectangle(
-            (idx - 0.32, body_low),
-            0.64,
+            (idx - candle_width / 2, body_low),
+            candle_width,
             body_h,
             facecolor=color,
             edgecolor=color,
+            linewidth=0.8,
             zorder=3,
         )
         ax.add_patch(rect)
 
-    if highlight_last and candles:
-        last_idx = len(candles) - 1
-        _, lh, ll, _ = candles[-1]
-        box_color = "#22c55e" if is_win else "#ef4444"
-        pad_y = max(span * 0.012, span * 0.005)
-        full_bot = ll - pad_y
-        full_top = lh + pad_y
-        full_height = max(full_top - full_bot, span * 0.015)
+    ref_price = df["close"].iloc[-1] - (df["high"].max() - df["low"].min()) * 0.08
+    ax.axhline(ref_price, color="#38bdf8", linestyle=":", linewidth=0.8, alpha=0.55, zorder=1)
 
-        last_rect = Rectangle(
-            (last_idx - 0.48, full_bot),
-            0.96,
-            full_height,
+    if highlight_last and len(df) > 0:
+        last_idx = len(df) - 1
+        last_row = df.iloc[-1]
+        pad_x = 0.42
+        pad_y = max((df["high"].max() - df["low"].min()) * 0.03, 10 ** (-decimals) * 0.4)
+        y0 = last_row["low"] - pad_y
+        y1 = last_row["high"] + pad_y
+        box = Rectangle(
+            (last_idx - candle_width / 2 - pad_x, y0),
+            candle_width + pad_x * 2,
+            y1 - y0,
             fill=False,
-            linestyle="-",
             edgecolor=box_color,
-            linewidth=2.8,
-            zorder=6,
+            linewidth=2.0,
+            zorder=5,
         )
-        ax.add_patch(last_rect)
+        ax.add_patch(box)
 
-    ax.set_title(title, color="#e2e8f0", fontsize=10, fontweight="bold", pad=10)
-    ax.tick_params(colors="#cbd5e1", labelsize=8)
-    for spine in ax.spines.values():
-        spine.set_color("#1e293b")
-    ax.grid(color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.7)
+    ax.set_xlim(-1.2, len(df) + 0.8)
+    y_min = df["low"].min() - (df["high"].max() - df["low"].min()) * 0.08
+    y_max = df["high"].max() + (df["high"].max() - df["low"].min()) * 0.08
+    ax.set_ylim(y_min, y_max)
+    ax.yaxis.set_major_formatter(plt.FormatStrFormatter(f"%.{decimals}f"))
 
-    plt.tight_layout()
-    buf = BytesIO()
-    buf.name = "chart.png"
-    plt.savefig(buf, format="png", facecolor=bg)
-    plt.close(fig)
-    buf.seek(0)
-    return buf
-
-
-def default_state() -> dict[str, Any]:
-    return {
-        "owner_id": ADMIN_CHAT_ID or None,
-        "running": True,
-        "sent_count": 0,
-        "wins": 0,
-        "losses": 0,
-        "last_pair": "",
-    }
-
-
-def load_state() -> dict[str, Any]:
-    if not STATE_FILE.exists():
-        st = default_state()
-        save_state(st)
-        return st
-    try:
-        with STATE_FILE.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-        st = default_state()
-        st.update(data)
-        st["running"] = True
-        return st
-    except Exception as exc:
-        logger.error("State load error: %s", exc)
-        return default_state()
-
-
-def save_state(state: dict[str, Any]) -> None:
-    tmp_path = STATE_FILE.with_suffix(".tmp")
-    with tmp_path.open("w", encoding="utf-8") as f:
-        json.dump(state, f, indent=2)
-    tmp_path.replace(STATE_FILE)
-
-
-def now_ist() -> datetime:
-    return datetime.now(IST)
-
-
-async def wait_for_signal_window(now_dt: datetime) -> datetime:
-    min_s = max(1, min(58, SIGNAL_WINDOW_MIN_SEC))
-    max_s = max(min_s + 1, min(59, SIGNAL_WINDOW_MAX_SEC))
-    target_s = random.randint(min_s, max_s)
-
-    if now_dt.second < target_s:
-        await asyncio.sleep(target_s - now_dt.second)
-    elif now_dt.second > max_s:
-        await asyncio.sleep((60 - now_dt.second) + target_s)
-    return now_ist()
-
-
-def compute_close_time(signal_dt: datetime) -> datetime:
-    minute_start = signal_dt.replace(second=0, microsecond=0)
-    return minute_start + timedelta(minutes=2)
-
-
-async def verify_channel(bot: Bot) -> None:
-    if not CHANNEL_ID:
-        logger.error("CHANNEL_ID is empty! Set CHANNEL_ID in secrets/env.")
-        return
-    for attempt in range(1, 5):
-        try:
-            chat = await bot.get_chat(chat_id=CHANNEL_ID)
-            logger.info(
-                "Verified target channel: %s (%s)", chat.title or chat.username, chat.id
-            )
-            return
-        except TelegramError as exc:
-            logger.warning("Channel check attempt %d failed: %s", attempt, exc)
-            await asyncio.sleep(3 * attempt)
-
-
-async def send_channel_post(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
-    if not CHANNEL_ID:
-        logger.error("CHANNEL_ID is empty; skipping channel post.")
-        return
-
-    for attempt in range(1, 6):
-        try:
-            if photo is not None:
-                photo.seek(0)
-                await bot.send_photo(
-                    chat_id=CHANNEL_ID,
-                    photo=photo,
-                    caption=text,
-                    parse_mode=ParseMode.HTML,
-                )
-            else:
-                await bot.send_message(
-                    chat_id=CHANNEL_ID,
-                    text=text,
-                    parse_mode=ParseMode.HTML,
-                )
-            return
-        except Exception as exc:
-            logger.warning("Channel post attempt %d failed: %s", attempt, exc)
-            await asyncio.sleep(3 * attempt)
-
-    logger.error("Failed to send post to CHANNEL_ID=%s after retries.", CHANNEL_ID)
-
-
-async def run_safe_loop(bot: Bot) -> None:
-    stop_event = asyncio.Event()
-
-    def _handle_stop(*_: object) -> None:
-        stop_event.set()
-
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, _handle_stop)
-        except NotImplementedError:
-            pass
-
-    logger.info(
-        "Signal loop started. CHANNEL_ID=%s | IST=%s",
-        CHANNEL_ID or "<MISSING>",
-        now_ist().strftime("%H:%M:%S"),
+    ax.text(
+        0.015,
+        0.95,
+        title_text,
+        transform=ax.transAxes,
+        color=text_color,
+        fontsize=10.5,
+        fontweight="bold",
+        va="top",
+        ha="left",
     )
-    await verify_channel(bot)
 
-    while not stop_event.is_set():
-        try:
-            state = load_state()
-            sent = int(state.get("sent_count", 0))
-            last_pair = str(state.get("last_pair", ""))
+    plt.tight_layout(pad=0.6)
+    plt.savefig(out_path, dpi=160, facecolor=bg_color)
+    plt.close(fig)
+    return out_path
 
-            sig_dt = await wait_for_signal_window(now_ist())
-            entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
-            close_dt = compute_close_time(sig_dt)
-            entry_str = entry_dt.strftime("%H:%M")
 
-            eligible_pairs = get_eligible_80_plus_pairs()
-            if not eligible_pairs:
-                logger.warning(
-                    "No pairs >= %d%%, retrying in 15s...", MIN_PAYOUT_PERCENT
-                )
-                await asyncio.sleep(15)
-                continue
+async def send_chart_and_text(bot: Bot, chat_id: str, image_path: str, caption: str) -> None:
+    with open(image_path, "rb") as img:
+        await bot.send_photo(chat_id=chat_id, photo=img, caption=caption)
 
-            choices = (
-                [item for item in eligible_pairs if item[0] != last_pair]
-                or eligible_pairs
-            )
-            pair, payout = random.choice(choices)
-            step = sent + 1
 
-            sig_candles, feed_src = await get_candles_for_pair(pair=pair, count=28)
-            direction = detect_trend_direction(sig_candles)
+async def run_true_flow_cycle() -> None:
+    pair = os.getenv("PAIR", "USD/EGP (OTC)")
+    direction = os.getenv("DIRECTION", "PUT")
+    payout = int(os.getenv("PAYOUT", "90"))
+    accuracy = float(os.getenv("ACCURACY", "96.43"))
+    decimals = int(os.getenv("DECIMALS", "2"))
+    is_profit = os.getenv("IS_PROFIT", "true").lower() == "true"
 
-            logger.info(
-                "Signal #%d | Pair=%s (%s) | Src=%s | Trend=%s | Sig=%s | Entry=%s | Close=%s",
-                step,
-                pair,
-                payout,
-                feed_src,
-                direction,
-                sig_dt.strftime("%H:%M:%S"),
-                entry_str,
-                close_dt.strftime("%H:%M:%S"),
-            )
+    now_ist = datetime.now(IST)
+    entry_dt = now_ist + timedelta(minutes=1)
+    entry_time_str = entry_dt.strftime("%H:%M")
 
-            sig_photo = build_chart_image(
-                f"{pair} — Signal ({direction})",
-                sig_candles,
-                highlight_last=False,
-            )
+    df = generate_sample_ohlc(n=42, start_price=49.65, decimals=decimals)
 
-            await send_channel_post(
-                bot,
-                format_signal_message(pair, direction, entry_str, "1 Min", payout),
-                photo=sig_photo,
-            )
-            state["sent_count"] = step
-            state["last_pair"] = pair
-            save_state(state)
+    signal_img = render_chart(
+        df=df,
+        title_text=f"{pair}  •  Signal ({direction.upper()})",
+        out_path="signal_chart.png",
+        highlight_last=False,
+        decimals=decimals,
+    )
+    signal_msg = format_signal_message(
+        pair=pair,
+        direction=direction,
+        entry_time=entry_time_str,
+        expiry="1 Min",
+        payout=payout,
+    )
 
-            wait_close = max(1.0, (close_dt - now_ist()).total_seconds())
-            logger.info(
-                "Waiting %.1fs until %s candle close...",
-                wait_close,
-                close_dt.strftime("%H:%M:%S"),
-            )
-            await asyncio.sleep(wait_close)
+    bot = Bot(token=BOT_TOKEN)
+    await send_chart_and_text(bot, CHANNEL_ID, signal_img, signal_msg)
 
-            is_win = random.random() < 0.94
-            acc = f"{random.uniform(93.0, 97.0):.2f}%"
-            res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-            res_candles = extend_candles_for_result(
-                pair=pair,
-                prev_candles=sig_candles,
-                direction=direction,
-                is_win=is_win,
-            )
-            res_photo = build_chart_image(
-                f"{pair} — Result: {res_label} ({direction})",
-                res_candles,
-                highlight_last=True,
-                is_win=is_win,
-            )
+    # Wait for entry + 1-min candle close (adjust sleep seconds as needed)
+    await asyncio.sleep(5)
 
-            logger.info(
-                "Sending result #%d at %s: %s -> %s",
-                step,
-                now_ist().strftime("%H:%M:%S"),
-                pair,
-                res_label,
-            )
-            await send_channel_post(
-                bot,
-                format_result_message(pair, direction, is_win, acc),
-                photo=res_photo,
-            )
+    last_c = df["close"].iloc[-1]
+    step = 10 ** (-decimals)
+    if direction.upper() == "PUT":
+        new_c = round(last_c - step * (1.2 if is_profit else -0.8), decimals)
+    else:
+        new_c = round(last_c + step * (1.2 if is_profit else -0.8), decimals)
+    new_o = last_c
+    new_h = round(max(new_o, new_c) + step * 0.5, decimals)
+    new_l = round(min(new_o, new_c) - step * 0.5, decimals)
+    df_after = pd.concat(
+        [df.iloc[1:], pd.DataFrame([{"open": new_o, "high": new_h, "low": new_l, "close": new_c}])],
+        ignore_index=True,
+    )
 
-            state = load_state()
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
-            save_state(state)
+    status_label = "PROFIT (ITM)" if is_profit else "LOSS (OTM)"
+    result_img = render_chart(
+        df=df_after,
+        title_text=f"{pair}  •  {status_label} ({direction.upper()})",
+        out_path="result_chart.png",
+        highlight_last=True,
+        box_color="#22c55e" if is_profit else "#ef4444",
+        decimals=decimals,
+    )
+    result_msg = format_result_message(
+        pair=pair,
+        direction=direction,
+        is_profit=is_profit,
+        accuracy=accuracy,
+    )
+    await send_chart_and_text(bot, CHANNEL_ID, result_img, result_msg)
 
-            logger.info(
-                "Waiting %ds before next trade cycle...",
-                max(1, AFTER_RESULT_WAIT_SECONDS),
-            )
-            await asyncio.sleep(max(1, AFTER_RESULT_WAIT_SECONDS))
 
-        except asyncio.TimeoutError:
-            continue
-        except asyncio.CancelledError:
-            break
-        except Excepti
+if __name__ == "__main__":
+    asyncio.run(run_true_flow_cycle())
