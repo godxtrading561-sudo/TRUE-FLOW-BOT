@@ -2,7 +2,6 @@ name: True Flow Bot
 
 on:
   schedule:
-    # Runs every 5 minutes (adjust as needed; GitHub cron is UTC)
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
 
@@ -27,12 +26,12 @@ jobs:
 
       - name: Run True Flow Bot
         env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHANNEL_ID: ${{ secrets.TELEGRAM_CHANNEL_ID }}
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          ADMIN_ID: ${{ secrets.ADMIN_ID }}
           PAIR: "USD/EGP (OTC)"
           DIRECTION: "PUT"
           PAYOUT: "90"
-          ACCURACY: "96.43"
           DECIMALS: "2"
           IS_PROFIT: "true"
         run: python bot.py
