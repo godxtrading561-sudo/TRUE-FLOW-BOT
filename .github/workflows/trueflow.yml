@@ -456,35 +456,4 @@ jobs:
 
                       res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
                       res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
-                                            await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
-                                                                  state = load_state()
-                      if is_win:
-                          state["wins"] = int(state.get("wins", 0)) + 1
-                      else:
-                          state["losses"] = int(state.get("losses", 0)) + 1
-                      save_state(state)
-
-                      await asyncio.sleep(8)
-                  except asyncio.CancelledError:
-                      break
-                  except Exception as exc:
-                      logger.exception("Loop error: %s", exc)
-                      await asyncio.sleep(10)
-
-
-          async def main() -> None:
-              if not BOT_TOKEN:
-                  raise RuntimeError("BOT_TOKEN missing")
-              req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
-              bot = Bot(token=BOT_TOKEN, request=req)
-              try:
-                  await run_loop(bot)
-              finally:
-                  await bot.shutdown()
-
-
-          if __name__ == "__main__":
-              asyncio.run(main())
-          EOF
-          python -u bot.py
-          
+                      await post_to_channel(bot, 
