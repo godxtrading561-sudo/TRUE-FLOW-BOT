@@ -456,10 +456,8 @@ jobs:
 
                       res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
                       res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
-                      await post_to_channel(bot, 
                                             await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
-
-                      state = load_state()
+                                                                  state = load_state()
                       if is_win:
                           state["wins"] = int(state.get("wins", 0)) + 1
                       else:
