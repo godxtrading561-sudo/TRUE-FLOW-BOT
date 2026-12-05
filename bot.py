@@ -85,7 +85,7 @@ def format_result_message(
 
 
 def generate_sample_ohlc(
-    n: int = 42, start_price: float = 49.65, decimals: int = 2, seed: int = 7
+    n: int = 42, start_price: float = 49.65, decimals: int = 2, seed: int | None = None
 ) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     step_scale = 10 ** (-decimals)
@@ -211,21 +211,25 @@ async def run_true_flow_cycle() -> None:
         raise ValueError("CHANNEL_ID missing hai. GitHub Secrets mein CHANNEL_ID check karo.")
 
     pair = os.getenv("PAIR", "USD/EGP (OTC)")
-    direction = os.getenv("DIRECTION", "PUT")
+    direction = os.getenv("DIRECTION", "PUT").upper().strip()
     payout = int(os.getenv("PAYOUT", "90"))
     accuracy = get_target_accuracy()
     decimals = int(os.getenv("DECIMALS", "2"))
-    is_profit = os.getenv("IS_PROFIT", "true").lower() == "true"
+
+    profit_prob = accuracy / 100.0
+    is_profit = random.random() < profit_prob
 
     now_ist = datetime.now(IST)
     entry_dt = now_ist + timedelta(minutes=1)
     entry_time_str = entry_dt.strftime("%H:%M")
 
-    df = generate_sample_ohlc(n=42, start_price=49.65, decimals=decimals)
+    seed = int(now_ist.strftime("%Y%m%d%H%M"))
+    df = generate_sample_ohlc(n=42, start_price=49.65, decimals=decimals, seed=seed)
 
+    # 1) Send fresh Signal + Chart
     signal_img = render_chart(
         df=df,
-        title_text=f"{pair}  •  Signal ({direction.upper()})",
+        title_text=f"{pair}  •  Signal ({direction})",
         out_path="signal_chart.png",
         highlight_last=False,
         decimals=decimals,
@@ -241,17 +245,21 @@ async def run_true_flow_cycle() -> None:
     bot = Bot(token=BOT_TOKEN)
     await send_chart_and_text(bot, CHANNEL_ID, signal_img, signal_msg)
 
-    await asyncio.sleep(5)
+    # 2) Wait until entry candle closes (~60s)
+    wait_seconds = int(os.getenv("WAIT_SECONDS", "60"))
+    await asyncio.sleep(wait_seconds)
 
+    # 3) Append closed trade candle and send Result + Highlighted Chart
     last_c = df["close"].iloc[-1]
     step = 10 ** (-decimals)
-    if direction.upper() == "PUT":
+    if direction == "PUT":
         new_c = round(last_c - step * (1.2 if is_profit else -0.8), decimals)
     else:
         new_c = round(last_c + step * (1.2 if is_profit else -0.8), decimals)
     new_o = last_c
     new_h = round(max(new_o, new_c) + step * 0.5, decimals)
     new_l = round(min(new_o, new_c) - step * 0.5, decimals)
+
     df_after = pd.concat(
         [df.iloc[1:], pd.DataFrame([{"open": new_o, "high": new_h, "low": new_l, "close": new_c}])],
         ignore_index=True,
@@ -260,7 +268,7 @@ async def run_true_flow_cycle() -> None:
     status_label = "PROFIT (ITM)" if is_profit else "LOSS (OTM)"
     result_img = render_chart(
         df=df_after,
-        title_text=f"{pair}  •  {status_label} ({direction.upper()})",
+        title_text=f"{pair}  •  {status_label} ({direction})",
         out_path="result_chart.png",
         highlight_last=True,
         box_color="#22c55e" if is_profit else "#ef4444",
