@@ -32,7 +32,9 @@ jobs:
           ADMIN_ID: ${{ secrets.ADMIN_ID }}
           PAIR: "USD/EGP (OTC)"
           DIRECTION: "PUT"
+          AUTO_ALTERNATE: "true"
           PAYOUT: "90"
           DECIMALS: "2"
-          WAIT_SECONDS: "60"
+          TRADE_INTERVAL_MINUTES: "5"
+          MAX_RUNTIME_MINUTES: "330"
         run: python bot.py
