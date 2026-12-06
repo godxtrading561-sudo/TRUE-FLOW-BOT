@@ -88,23 +88,23 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
     if not candles:
         return []
     out = []
-    min_step = scale * 0.45
-    max_step = scale * 1.35
+    min_step = scale * 0.25
+    max_step = scale * 1.15
     prev_c = candles[0][3]
     for idx, (o, h, l, c) in enumerate(candles):
         open_p = o if idx == 0 else prev_c
         raw_diff = c - open_p
         if abs(raw_diff) < min_step:
-            sign = 1.0 if (raw_diff > 0 or (raw_diff == 0 and idx % 2 == 0)) else -1.0
+            sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
             close_p = open_p + sign * random.uniform(min_step, max_step)
-        elif abs(raw_diff) > scale * 2.6:
+        elif abs(raw_diff) > scale * 2.2:
             sign = 1.0 if raw_diff > 0 else -1.0
-            close_p = open_p + sign * random.uniform(scale * 0.9, scale * 1.6)
+            close_p = open_p + sign * random.uniform(scale * 0.65, scale * 1.35)
         else:
             close_p = c
 
-        top_w = abs(random.uniform(scale * 0.14, scale * 0.38))
-        bot_w = abs(random.uniform(scale * 0.14, scale * 0.38))
+        top_w = abs(random.uniform(scale * 0.18, scale * 0.55))
+        bot_w = abs(random.uniform(scale * 0.18, scale * 0.55))
         high_p = max(open_p, close_p) + top_w
         low_p = min(open_p, close_p) - bot_w
         out.append((open_p, high_p, low_p, close_p))
@@ -159,14 +159,14 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
 def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
     o = prev_close
     if force_green is True:
-        step = abs(random.uniform(scale * 0.65, scale * 1.45))
+        step = abs(random.uniform(scale * 0.55, scale * 1.25))
     elif force_green is False:
-        step = -abs(random.uniform(scale * 0.65, scale * 1.45))
+        step = -abs(random.uniform(scale * 0.55, scale * 1.25))
     else:
-        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.45, scale * 1.25))
+        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.35, scale * 1.05))
     c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.15, scale * 0.45))
-    bot_wick = abs(random.uniform(scale * 0.15, scale * 0.45))
+    top_wick = abs(random.uniform(scale * 0.18, scale * 0.50))
+    bot_wick = abs(random.uniform(scale * 0.18, scale * 0.50))
     h = max(o, c) + top_wick
     l = min(o, c) - bot_wick
     return (o, h, l, c)
@@ -179,16 +179,14 @@ def build_candles(pair: str, count: int = 32):
         return real, f"LIVE ({used_ticker})"
 
     price = base_p
-    drift = random.choice([-0.45, 0.45]) * scale
     rows = []
     for i in range(count):
-        if i % 5 == 0:
-            drift = random.choice([-0.55, -0.25, 0.25, 0.55]) * scale
+        wave = random.choice([-1, -1, 1, 1]) if i % 4 != 0 else random.choice([-1, 1])
         o = price
-        move = random.choice([-1, 1]) * abs(random.uniform(scale * 0.40, scale * 1.20)) + drift * 0.5
-        c = max(scale * 20, o + move)
-        h = max(o, c) + abs(random.uniform(scale * 0.15, scale * 0.45))
-        l = min(o, c) - abs(random.uniform(scale * 0.15, scale * 0.45))
+        body = wave * abs(random.uniform(scale * 0.35, scale * 1.10))
+        c = max(scale * 20, o + body)
+        h = max(o, c) + abs(random.uniform(scale * 0.18, scale * 0.48))
+        l = min(o, c) - abs(random.uniform(scale * 0.18, scale * 0.48))
         rows.append((o, h, l, c))
         price = c
     return stitch_candles(rows, scale), "MARKET FEED"
@@ -334,10 +332,12 @@ def make_chart(
 
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
-        pad = max(span * 0.02, scale * 0.05)
-        box_top = max(bo, bc) + pad
-        box_bot = min(bo, bc) - pad
-        box_h = max(box_top - box_bot, span * 0.035)
+        body_top = max(bo, bc)
+        body_bot = min(bo, bc)
+        pad = max((body_top - body_bot) * 0.14, scale * 0.08)
+        box_top = body_top + pad
+        box_bot = body_bot - pad
+        box_h = max(box_top - box_bot, span * 0.05)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
@@ -347,7 +347,7 @@ def make_chart(
                 box_h,
                 fill=False,
                 edgecolor=box_col,
-                linewidth=2.0,
+                linewidth=3.5,
                 zorder=6,
             )
         )
