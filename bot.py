@@ -582,9 +582,8 @@ async def run_loop(bot: Bot) -> None:
             state["sent_count"] = step
             state["last_pair"] = pair
             save_state(state)
-
             wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
-             await asyncio.sleep(wait_sec)
+            await asyncio.sleep(wait_sec)
 
             is_win = random.random() < 0.94
             acc = f"{random.uniform(93.0, 97.0):.2f}%"
@@ -642,4 +641,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-.
