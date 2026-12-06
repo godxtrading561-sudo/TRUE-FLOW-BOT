@@ -1,18 +1,13 @@
-
-name: TradingView Screenshot Bot
+name: Educational Chart Screenshots
 
 on:
   workflow_dispatch:
   schedule:
     - cron: "*/5 * * * *"
 
-permissions:
-  contents: read
-
 jobs:
-  capture:
+  screenshots:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
 
     steps:
       - name: Checkout
@@ -25,11 +20,12 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install playwright python-telegram-bot
-          playwright install --with-deps chromium
+          pip install playwright requests
+          playwright install chromium
+          playwright install-deps chromium
 
-      - name: Capture and send charts
+      - name: Run screenshot viewer
+        run: python chart_viewer.py
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
           CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
-        run: python screenshot_bot.py
