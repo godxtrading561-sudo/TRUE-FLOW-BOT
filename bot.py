@@ -1,9 +1,13 @@
 
 import asyncio
-from pathlib import Path
-from datetime import datetime, timezone
+import os
+from io import BytesIO
 
 from playwright.async_api import async_playwright
+from telegram import Bot
+
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+CHANNEL_ID = os.getenv("CHANNEL_ID")
 
 PAIRS = [
     "FX:EURUSD",
@@ -18,65 +22,69 @@ PAIRS = [
     "FX:GBPJPY",
 ]
 
-OUTPUT = Path("screenshots")
-OUTPUT.mkdir(exist_ok=True)
-
-
-async def capture(browser, symbol, index):
-    page = await browser.new_page(
-        viewport={"width": 1360, "height": 900},
-        device_scale_factor=1
-    )
-
-    try:
-        url = (
-            "https://www.tradingview.com/chart/"
-            f"?symbol={symbol}"
-        )
-
-        await page.goto(
-            url,
-            wait_until="domcontentloaded",
-            timeout=45000
-        )
-
-        await page.wait_for_timeout(12000)
-
-        timestamp = datetime.now(
-            timezone.utc
-        ).strftime("%Y%m%d_%H%M%S")
-
-        safe_name = symbol.replace(":", "_")
-
-        filename = (
-            OUTPUT /
-            f"{timestamp}_{index}_{safe_name}.png"
-        )
-
-        await page.screenshot(
-            path=str(filename),
-            full_page=False
-        )
-
-        print(f"Captured: {filename}")
-
-    except Exception as error:
-        print(f"Failed {symbol}: {error}")
-
-    finally:
-        await page.close()
-
-
 async def main():
-    async with async_playwright() as p:
-        browser = await p.chromium.launch(
-            headless=True
-        )
 
-        for index, symbol in enumerate(PAIRS, 1):
-            await capture(browser, symbol, index)
+    if not BOT_TOKEN or not CHANNEL_ID:
+        raise RuntimeError("Telegram secrets missing")
 
-        await browser.close()
+    async with Bot(token=BOT_TOKEN) as bot:
+
+        async with async_playwright() as p:
+
+            browser = await p.chromium.launch(
+                headless=True
+            )
+
+            page = await browser.new_page(
+                viewport={
+                    "width": 1536,
+                    "height": 900
+                },
+                device_scale_factor=1
+            )
+
+            for symbol in PAIRS:
+
+                try:
+                    url = (
+                        "https://www.tradingview.com/chart/"
+                        f"?symbol={symbol}&interval=1"
+                    )
+
+                    print("Opening:", symbol)
+
+                    await page.goto(
+                        url,
+                        wait_until="domcontentloaded",
+                        timeout=60000
+                    )
+
+                    await page.wait_for_timeout(12000)
+
+                    screenshot = await page.screenshot(
+                        full_page=False,
+                        type="png"
+                    )
+
+                    photo = BytesIO(screenshot)
+                    photo.name = f"{symbol.replace(':', '_')}.png"
+
+                    await bot.send_photo(
+                        chat_id=CHANNEL_ID,
+                        photo=photo,
+                        caption=(
+                            f"📊 {symbol}\n"
+                            "TradingView | 1 Minute Chart\n"
+                            "Actual chart screenshot"
+                        )
+                    )
+
+                    print("Sent:", symbol)
+
+                except Exception as error:
+                    print("Error:", symbol, error)
+
+            await browser.close()
 
 
 if __name__ == "__main__":
