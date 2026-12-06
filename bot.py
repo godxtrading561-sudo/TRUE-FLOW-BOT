@@ -584,7 +584,7 @@ async def run_loop(bot: Bot) -> None:
             break
         except Exception as exc:
             logger.exception("Loop error: %s", exc)
-               await asyncio.sleep(10)
+            await asyncio.sleep(10)
 
 
 async def main() -> None:
@@ -600,4 +600,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
+
