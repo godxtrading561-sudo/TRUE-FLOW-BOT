@@ -10,6 +10,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import matplotlib
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
@@ -240,7 +241,7 @@ def make_chart(
     scale: float,
     badge_text: str = "SIGNAL",
     badge_color: str = "#1d4ed8",
-    highlight_last: bool = False,
+    entry_idx: int | None = None,
     is_win: bool = True,
 ) -> BytesIO:
     bg_color = "#05070a"
@@ -331,21 +332,37 @@ def make_chart(
             )
         )
 
-    if highlight_last and candles:
-        last_idx = len(candles) - 1
-        _, lh, ll, _ = candles[-1]
+    # Box entry candle par lagta hai; result chart mein iske aage bhi candles dikhti hain
+    if entry_idx is not None and 0 <= entry_idx < len(candles):
+        eo, eh, el, ec = candles[entry_idx]
         pad = max(span * 0.02, scale * 0.05)
-        box_col = "#22c55e" if is_win else "#ef4444"
+        box_top = max(eo, ec) + pad
+        box_bot = min(eo, ec) - pad
+        box_h = max(box_top - box_bot, span * 0.035)
+        box_col = "#eab308" if badge_text == "SIGNAL" else ("#22c55e" if is_win else "#ef4444")
+
+        ax.axvline(x=entry_idx, color="#eab308", linewidth=1.1, linestyle="-", alpha=0.85, zorder=5)
         ax.add_patch(
             Rectangle(
-                (last_idx - 0.45, ll - pad),
-                0.90,
-                max((lh + pad) - (ll - pad), span * 0.03),
+                (entry_idx - 0.42, box_bot),
+                0.84,
+                box_h,
                 fill=False,
                 edgecolor=box_col,
-                linewidth=2.0,
+                linewidth=1.9,
                 zorder=6,
             )
+        )
+        ax.text(
+            entry_idx + 0.48,
+            box_bot + box_h * 0.5,
+            "ENTRY",
+            color="#f8fafc",
+            fontsize=6.8,
+            fontweight="bold",
+            ha="left",
+            va="center",
+            zorder=7,
         )
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
@@ -523,9 +540,17 @@ async def run_loop(bot: Bot) -> None:
 
             state = load_state()
             last_pair = state.get("last_pair", "")
+
+            is_weekend = sig_dt.weekday() >= 5
+            base_pool = (
+                [p for p in ACTIVE_PAIRS if "(OTC)" in p[0]]
+                if is_weekend
+                else ACTIVE_PAIRS
+            ) or ACTIVE_PAIRS
+
             eligible = [
-                (p[0], f"{min(95, max(82, p[1] + random.choice([-1, 0, 0, 1])))}%")
-                for p in ACTIVE_PAIRS
+                (p[0], f"{min(95, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))}%")
+                for p in base_pool
             ]
             pool = [x for x in eligible if x[0] != last_pair] or eligible
             pair, payout = random.choice(pool)
@@ -535,6 +560,9 @@ async def run_loop(bot: Bot) -> None:
             recent = candles[-6:]
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             step = int(state.get("sent_count", 0)) + 1
+
+            # Entry candle box ke baad 2 extra candles dikhengi taaki box ke aage candles nazar aayein
+            entry_candle_idx = len(candles) - 3
 
             logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
             sig_img = make_chart(
@@ -546,7 +574,8 @@ async def run_loop(bot: Bot) -> None:
                 scale=scale,
                 badge_text="SIGNAL",
                 badge_color="#1d4ed8",
-                highlight_last=False,
+                entry_idx=entry_candle_idx,
+                is_win=True,
             )
             await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
 
@@ -555,15 +584,21 @@ async def run_loop(bot: Bot) -> None:
             save_state(state)
 
             wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
-            await asyncio.sleep(wait_sec)
+             await asyncio.sleep(wait_sec)
 
             is_win = random.random() < 0.94
             acc = f"{random.uniform(93.0, 97.0):.2f}%"
             want_green = (direction == "CALL") if is_win else (direction != "CALL")
-            next_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
-            res_candles = list(candles) + [next_c]
 
-            badge_txt = ""
+            res_candles = list(candles)
+            last_p = res_candles[-1][3]
+            for i in range(2):
+                fg = want_green if i == 0 else random.choice([True, False])
+                nxt = _make_single_candle(last_p, scale, force_green=fg)
+                res_candles.append(nxt)
+                last_p = nxt[3]
+
+            badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
             res_img = make_chart(
                 pair=pair,
@@ -574,7 +609,7 @@ async def run_loop(bot: Bot) -> None:
                 scale=scale,
                 badge_text=badge_txt,
                 badge_color=badge_col,
-                highlight_last=True,
+                entry_idx=entry_candle_idx,
                 is_win=is_win,
             )
             await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
@@ -607,3 +642,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+.
