@@ -36,12 +36,6 @@ CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 HEAVY_LINE = "━" * 20
 
-_BOLD_MAP = {
-    **{chr(65 + i): chr(0x1D5D4 + i) for i in range(26)},
-    **{chr(97 + i): chr(0x1D5EE + i) for i in range(26)},
-    **{chr(48 + i): chr(0x1D7EC + i) for i in range(10)},
-}
-
 PAIRS = [
     ("EUR/USD", 88, 1.08500, 0.00018, "EURUSD=X", True),
     ("EUR/GBP", 90, 0.83400, 0.00018, "EURGBP=X", True),
@@ -75,7 +69,18 @@ PAIR_MAP = {p[0]: p for p in PAIRS}
 
 
 def b(text: str) -> str:
-    return "".join(_BOLD_MAP.get(ch, ch) for ch in text)
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 65 <= code <= 90:
+            out.append(chr(0x1D5D4 + (code - 65)))
+        elif 97 <= code <= 122:
+            out.append(chr(0x1D5EE + (code - 97)))
+        elif 48 <= code <= 57:
+            out.append(chr(0x1D7EC + (code - 48)))
+        else:
+            out.append(ch)
+    return "".join(out)
 
 
 def stitch_candles(candles: list[tuple[float, float, float, float]], scale: float):
@@ -578,11 +583,4 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN missing")
     req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
     bot = Bot(token=BOT_TOKEN, request=req)
-    try:
-        await run_loop(bot)
-    finally:
-        await bot.shutdown()
-
-
-if __name__ == "__main__":
-    asyncio.run(m
+    try
