@@ -232,16 +232,16 @@ def make_chart(
     is_win: bool = True,
 ) -> BytesIO:
     bg_color = "#05070a"
-    fig = plt.figure(figsize=(10.6, 5.2), dpi=160, facecolor=bg_color)
+    fig = plt.figure(figsize=(12.0, 6.2), dpi=160, facecolor=bg_color)
     gs = fig.add_gridspec(
         2,
         1,
-        left=0.032,
-        right=0.915,
-        top=0.84,
-        bottom=0.145,
-        height_ratios=[4.35, 1.15],
-        hspace=0.12,
+        left=0.015,
+        right=0.925,
+        top=0.87,
+        bottom=0.085,
+        height_ratios=[4.5, 1.15],
+        hspace=0.10,
     )
     ax = fig.add_subplot(gs[0], facecolor=bg_color)
     ax_rsi = fig.add_subplot(gs[1], facecolor=bg_color, sharex=ax)
@@ -250,21 +250,21 @@ def make_chart(
     side_txt = "BUY" if direction == "CALL" else "SELL"
     tf_label = "1M OTC CHART" if "(OTC)" in pair else "1M CHART"
 
-    fig.text(0.032, 0.948, clean_pair, color="#e2e8f0", fontsize=8.8, fontweight="bold", ha="left", va="center")
+    fig.text(0.015, 0.952, clean_pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
     fig.text(
-        0.032,
-        0.905,
+        0.015,
+        0.912,
         f"{clean_pair} | M1 | {side_txt} | {payout} Payout | {entry_time} UTC+5:30",
         color="#94a3b8",
-        fontsize=7.6,
+        fontsize=7.8,
         ha="left",
         va="center",
     )
 
     badge_patch = FancyBboxPatch(
-        (0.842, 0.908),
-        0.073,
-        0.044,
+        (0.848, 0.912),
+        0.077,
+        0.045,
         boxstyle="round,pad=0.005,rounding_size=0.008",
         facecolor=badge_color,
         edgecolor="none",
@@ -273,40 +273,49 @@ def make_chart(
     )
     fig.patches.append(badge_patch)
     fig.text(
-        0.8785,
-        0.930,
+        0.8865,
+        0.9345,
         badge_text,
         color="#ffffff",
-        fontsize=7.6,
+        fontsize=7.8,
         fontweight="bold",
         ha="center",
         va="center",
     )
 
-    lows = [c[2] for c in candles]
-    highs = [c[1] for c in candles]
+    recent_slice = candles[-18:] if len(candles) >= 18 else candles
+    lows = [c[2] for c in recent_slice]
+    highs = [c[1] for c in recent_slice]
     closes = [c[3] for c in candles]
-    span = max(max(highs) - min(lows), scale * 0.5, 1e-6)
-    y_min = min(lows) - span * 0.10
-    y_max = max(highs) + span * 0.10
+
+    raw_span = max(highs) - min(lows)
+    span = max(raw_span, scale * 1.2, 1e-6)
+    mid_p = (max(highs) + min(lows)) / 2.0
+    if raw_span < scale * 0.8:
+        y_min = mid_p - span * 0.55
+        y_max = mid_p + span * 0.55
+    else:
+        y_min = min(lows) - span * 0.12
+        y_max = max(highs) + span * 0.12
+
     ax.set_ylim(y_min, y_max)
-    ax.set_xlim(-0.8, len(candles) - 0.2)
+    ax.set_xlim(-0.5, len(candles) - 0.5)
 
     xs = list(range(len(candles)))
     sma_fast = _sma(closes, 4)
     sma_slow = _sma(closes, 10)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=0.95, alpha=0.85, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=0.95, alpha=0.75, zorder=4)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.0, alpha=0.88, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.0, alpha=0.78, zorder=4)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.25, zorder=2)
-        body_h = max(abs(c - o), span * 0.005)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.3, zorder=2)
+        body_h = max(abs(c - o), span * 0.012)
         ax.add_patch(
             Rectangle(
-                (idx - 0.26, min(o, c)),
-                0.52,
+                (idx - 0.28, min(o, c)),
+                0.56,
                 body_h,
                 facecolor=col,
                 edgecolor=col,
@@ -318,13 +327,13 @@ def make_chart(
     if highlight_last and candles:
         last_idx = len(candles) - 1
         _, lh, ll, _ = candles[-1]
-        pad = max(span * 0.015, scale * 0.05)
+        pad = max(span * 0.02, scale * 0.05)
         box_col = "#22c55e" if is_win else "#ef4444"
         ax.add_patch(
             Rectangle(
-                (last_idx - 0.44, ll - pad),
-                0.88,
-                max((lh + pad) - (ll - pad), span * 0.02),
+                (last_idx - 0.45, ll - pad),
+                0.90,
+                max((lh + pad) - (ll - pad), span * 0.03),
                 fill=False,
                 edgecolor=box_col,
                 linewidth=2.0,
@@ -334,7 +343,7 @@ def make_chart(
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
-    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.2)
+    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.4)
     ax.yaxis.tick_right()
     ax.tick_params(axis="y", length=0, pad=5)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
@@ -365,7 +374,7 @@ def make_chart(
         tick_labels.append(dt_lbl.strftime("%H:%M"))
 
     ax_rsi.set_xticks(tick_indices)
-    ax_rsi.set_xticklabels(tick_labels, color="#94a3b8", fontsize=7.2)
+    ax_rsi.set_xticklabels(tick_labels, color="#94a3b8", fontsize=7.4)
     ax_rsi.tick_params(axis="x", length=0, pad=5)
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
@@ -376,7 +385,7 @@ def make_chart(
         "RSI",
         transform=ax_rsi.transAxes,
         color="#94a3b8",
-        fontsize=7.0,
+        fontsize=7.2,
         ha="left",
         va="center",
     )
@@ -385,13 +394,13 @@ def make_chart(
         for sp in axis.spines.values():
             sp.set_visible(False)
 
-    fig.text(0.855, 0.075, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.2, ha="left", va="center")
+    fig.text(0.865, 0.042, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.4, ha="left", va="center")
     fig.text(
-        0.965,
-        0.032,
-        tf_label,
-        color="#64748b",
-        fontsize=6.8,
+        0.985,
+        0.018,
+        f"TRUE FLOW BOT | {tf_label}",
+        color="#94a3b8",
+        fontsize=7.0,
         ha="right",
         va="center",
     )
@@ -575,7 +584,7 @@ async def run_loop(bot: Bot) -> None:
             break
         except Exception as exc:
             logger.exception("Loop error: %s", exc)
-            await asyncio.sleep(10)
+               await asyncio.sleep(10)
 
 
 async def main() -> None:
@@ -591,5 +600,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-
     
