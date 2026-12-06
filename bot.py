@@ -88,8 +88,8 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
     if not candles:
         return []
     out = []
-    min_step = scale * 0.28
-    max_step = scale * 1.25
+    min_step = scale * 0.25
+    max_step = scale * 1.35
     prev_c = candles[0][3]
     for idx, (o, h, l, c) in enumerate(candles):
         open_p = o if idx == 0 else prev_c
@@ -97,14 +97,14 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
         if abs(raw_diff) < min_step:
             sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
             close_p = open_p + sign * random.uniform(min_step, max_step)
-        elif abs(raw_diff) > scale * 2.4:
+        elif abs(raw_diff) > scale * 2.5:
             sign = 1.0 if raw_diff > 0 else -1.0
-            close_p = open_p + sign * random.uniform(scale * 0.75, scale * 1.45)
+            close_p = open_p + sign * random.uniform(scale * 0.70, scale * 1.50)
         else:
             close_p = c
 
-        top_w = abs(random.uniform(scale * 0.20, scale * 0.65))
-        bot_w = abs(random.uniform(scale * 0.20, scale * 0.65))
+        top_w = abs(random.uniform(scale * 0.16, scale * 0.65))
+        bot_w = abs(random.uniform(scale * 0.16, scale * 0.65))
         high_p = max(open_p, close_p) + top_w
         low_p = min(open_p, close_p) - bot_w
         out.append((open_p, high_p, low_p, close_p))
@@ -159,14 +159,14 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
 def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
     o = prev_close
     if force_green is True:
-        step = abs(random.uniform(scale * 0.60, scale * 1.30))
+        step = abs(random.uniform(scale * 0.55, scale * 1.35))
     elif force_green is False:
-        step = -abs(random.uniform(scale * 0.60, scale * 1.30))
+        step = -abs(random.uniform(scale * 0.55, scale * 1.35))
     else:
-        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.35, scale * 1.05))
+        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.30, scale * 1.05))
     c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.20, scale * 0.55))
-    bot_wick = abs(random.uniform(scale * 0.20, scale * 0.55))
+    top_wick = abs(random.uniform(scale * 0.16, scale * 0.58))
+    bot_wick = abs(random.uniform(scale * 0.16, scale * 0.58))
     h = max(o, c) + top_wick
     l = min(o, c) - bot_wick
     return (o, h, l, c)
@@ -181,28 +181,29 @@ def build_candles(pair: str, count: int = 32):
 
     price = base_p
     rows = []
+    # Natural waves with pullbacks and occasional mini-swings
     wave_dir = random.choice([-1, 1])
-    wave_len = random.randint(5, 8)
+    wave_len = random.randint(4, 7)
     wave_step = 0
 
     for i in range(count):
         if wave_step >= wave_len:
-            wave_dir = -wave_dir if random.random() < 0.78 else wave_dir
-            wave_len = random.randint(4, 8)
+            wave_dir = -wave_dir if random.random() < 0.75 else wave_dir
+            wave_len = random.randint(4, 7)
             wave_step = 0
 
         is_pullback = (i % 3 == 2) and (random.random() < 0.65)
         step_dir = (-wave_dir) if is_pullback else wave_dir
 
         if is_pullback:
-            body_mag = abs(random.uniform(scale * 0.25, scale * 0.65))
+            body_mag = abs(random.uniform(scale * 0.22, scale * 0.68))
         else:
-            body_mag = abs(random.uniform(scale * 0.55, scale * 1.35))
+            body_mag = abs(random.uniform(scale * 0.50, scale * 1.45))
 
         o = price
         c = max(scale * 20, o + step_dir * body_mag)
-        wick_up = abs(random.uniform(scale * 0.18, scale * 0.60))
-        wick_dn = abs(random.uniform(scale * 0.18, scale * 0.60))
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.62))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.62))
         h = max(o, c) + wick_up
         l = min(o, c) - wick_dn
         rows.append((o, h, l, c))
@@ -234,11 +235,11 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
         if l_avg == 0 and g_avg == 0:
             rsi_val = 50.0
         elif l_avg == 0:
-            rsi_val = 78.0
+            rsi_val = 80.0
         else:
             rs = g_avg / l_avg
             rsi_val = 100.0 - (100.0 / (1.0 + rs))
-        series.append(max(14.0, min(86.0, rsi_val)))
+        series.append(max(12.0, min(88.0, rsi_val)))
     return series, int(round(series[-1]))
 
 
@@ -328,15 +329,15 @@ def make_chart(
     ax.set_xlim(-0.5, len(candles) - 0.5)
 
     xs = list(range(len(candles)))
-    sma_fast = _sma(closes, 4)
-    sma_slow = _sma(closes, 10)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.0, alpha=0.88, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.0, alpha=0.78, zorder=4)
+    sma_fast = _sma(closes, 5)
+    sma_slow = _sma(closes, 12)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.4, zorder=2)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
         body_h = max(abs(c - o), span * 0.025)
         ax.add_patch(
             Rectangle(
@@ -345,11 +346,12 @@ def make_chart(
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.8,
+                linewidth=0.85,
                 zorder=3,
             )
         )
 
+    # Zero boxes on signal charts; bold full-body box strictly on entry candle in result charts
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
