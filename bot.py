@@ -86,17 +86,28 @@ def b(text: str) -> str:
 def stitch_candles(candles: list[tuple[float, float, float, float]], scale: float):
     if not candles:
         return []
-    out = [candles[0]]
-    for _, h, l, c in candles[1:]:
-        o = out[-1][3]
-        c_adj = c
-        if abs(c_adj - o) > scale * 3.0:
-            c_adj = o + (scale * 1.4 if c_adj > o else -scale * 1.4)
-        top_w = abs(random.uniform(scale * 0.05, scale * 0.28))
-        bot_w = abs(random.uniform(scale * 0.05, scale * 0.28))
-        h_adj = max(o, c_adj, min(h, max(o, c_adj) + top_w))
-        l_adj = min(o, c_adj, max(l, min(o, c_adj) - bot_w))
-        out.append((o, h_adj, l_adj, c_adj))
+    out = []
+    min_step = scale * 0.45
+    max_step = scale * 1.35
+    prev_c = candles[0][3]
+    for idx, (o, h, l, c) in enumerate(candles):
+        open_p = o if idx == 0 else prev_c
+        raw_diff = c - open_p
+        if abs(raw_diff) < min_step:
+            sign = 1.0 if (raw_diff > 0 or (raw_diff == 0 and idx % 2 == 0)) else -1.0
+            close_p = open_p + sign * random.uniform(min_step, max_step)
+        elif abs(raw_diff) > scale * 2.6:
+            sign = 1.0 if raw_diff > 0 else -1.0
+            close_p = open_p + sign * random.uniform(scale * 0.9, scale * 1.6)
+        else:
+            close_p = c
+
+        top_w = abs(random.uniform(scale * 0.14, scale * 0.38))
+        bot_w = abs(random.uniform(scale * 0.14, scale * 0.38))
+        high_p = max(open_p, close_p) + top_w
+        low_p = min(open_p, close_p) - bot_w
+        out.append((open_p, high_p, low_p, close_p))
+        prev_c = close_p
     return out
 
 
@@ -147,14 +158,14 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
 def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
     o = prev_close
     if force_green is True:
-        step = abs(random.uniform(scale * 0.35, scale * 1.15))
+        step = abs(random.uniform(scale * 0.65, scale * 1.45))
     elif force_green is False:
-        step = -abs(random.uniform(scale * 0.35, scale * 1.15))
+        step = -abs(random.uniform(scale * 0.65, scale * 1.45))
     else:
-        step = random.gauss(0.0, scale * 0.65)
+        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.45, scale * 1.25))
     c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.06, scale * 0.30))
-    bot_wick = abs(random.uniform(scale * 0.06, scale * 0.30))
+    top_wick = abs(random.uniform(scale * 0.15, scale * 0.45))
+    bot_wick = abs(random.uniform(scale * 0.15, scale * 0.45))
     h = max(o, c) + top_wick
     l = min(o, c) - bot_wick
     return (o, h, l, c)
@@ -167,15 +178,16 @@ def build_candles(pair: str, count: int = 32):
         return real, f"LIVE ({used_ticker})"
 
     price = base_p
-    drift = random.choice([-0.22, 0.22]) * scale
+    drift = random.choice([-0.45, 0.45]) * scale
     rows = []
     for i in range(count):
-        if i % 6 == 0:
-            drift = random.choice([-0.30, -0.10, 0.10, 0.30]) * scale
+        if i % 5 == 0:
+            drift = random.choice([-0.55, -0.25, 0.25, 0.55]) * scale
         o = price
-        c = max(scale * 20, o + random.gauss(0.0, scale * 0.65) + drift)
-        h = max(o, c) + abs(random.uniform(scale * 0.06, scale * 0.30))
-        l = min(o, c) - abs(random.uniform(scale * 0.06, scale * 0.30))
+        move = random.choice([-1, 1]) * abs(random.uniform(scale * 0.40, scale * 1.20)) + drift * 0.5
+        c = max(scale * 20, o + move)
+        h = max(o, c) + abs(random.uniform(scale * 0.15, scale * 0.45))
+        l = min(o, c) - abs(random.uniform(scale * 0.15, scale * 0.45))
         rows.append((o, h, l, c))
         price = c
     return stitch_candles(rows, scale), "MARKET FEED"
@@ -272,31 +284,26 @@ def make_chart(
         clip_on=False,
     )
     fig.patches.append(badge_patch)
-    fig.text(
-        0.8865,
-        0.9345,
-        badge_text,
-        color="#ffffff",
-        fontsize=7.8,
-        fontweight="bold",
-        ha="center",
-        va="center",
-    )
+    if badge_text:
+        fig.text(
+            0.8865,
+            0.9345,
+            badge_text,
+            color="#ffffff",
+            fontsize=7.8,
+            fontweight="bold",
+            ha="center",
+            va="center",
+        )
 
-    recent_slice = candles[-18:] if len(candles) >= 18 else candles
-    lows = [c[2] for c in recent_slice]
-    highs = [c[1] for c in recent_slice]
+    lows = [c[2] for c in candles]
+    highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
 
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, scale * 1.2, 1e-6)
-    mid_p = (max(highs) + min(lows)) / 2.0
-    if raw_span < scale * 0.8:
-        y_min = mid_p - span * 0.55
-        y_max = mid_p + span * 0.55
-    else:
-        y_min = min(lows) - span * 0.12
-        y_max = max(highs) + span * 0.12
+    span = max(raw_span, scale * 2.0, 1e-6)
+    y_min = min(lows) - span * 0.12
+    y_max = max(highs) + span * 0.12
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
@@ -310,8 +317,8 @@ def make_chart(
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.3, zorder=2)
-        body_h = max(abs(c - o), span * 0.012)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.4, zorder=2)
+        body_h = max(abs(c - o), span * 0.025)
         ax.add_patch(
             Rectangle(
                 (idx - 0.28, min(o, c)),
@@ -319,7 +326,7 @@ def make_chart(
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.7,
+                linewidth=0.8,
                 zorder=3,
             )
         )
@@ -556,7 +563,7 @@ async def run_loop(bot: Bot) -> None:
             next_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
             res_candles = list(candles) + [next_c]
 
-            badge_txt = "PROFIT" if is_win else "LOSS"
+            badge_txt = ""
             badge_col = "#15803d" if is_win else "#b91c1c"
             res_img = make_chart(
                 pair=pair,
@@ -600,4 +607,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-
