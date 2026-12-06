@@ -1,4 +1,39 @@
-import asyncio
+name: Signal Bot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "*/15 * * * *"
+
+concurrency:
+  group: trading-signal-bot
+  cancel-in-progress: false
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          pip install "python-telegram-bot>=21.0" "matplotlib>=3.8.0" "yfinance>=0.2.40" "tzdata>=2024.1"
+      - name: Build and run clean bot.py
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
+        shell: bash
+        run: |
+          python - <<'PY'
+          code = '''import asyncio
 import json
 import logging
 import os
@@ -556,31 +591,4 @@ async def run_loop(bot: Bot) -> None:
                 entry_time=entry_str,
                 candles=res_candles,
                 scale=scale,
-                badge_text=badge_txt,
-                badge_color=badge_col,
-                highlight_last=True,
-                is_win=is_win,
-            )
-            await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
-
-            state = load_state()
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
-            save_state(state)
-
-            await asyncio.sleep(8)
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.exception("Loop error: %s", exc)
-            await asyncio.sleep(10)
-
-
-async def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing")
-    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
-    bot = Bot(token=BOT_TOKEN, request=req)
-    try
+                badge_text=badge_tx
