@@ -174,22 +174,31 @@ def _make_single_candle(prev_close: float, scale: float, force_green: bool | Non
 
 def build_candles(pair: str, count: int = 32):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
-    real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
-    if real and used_ticker:
-        return real, f"LIVE ({used_ticker})"
+    if "(OTC)" not in pair:
+        real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
+        if real and used_ticker:
+            return real, f"LIVE ({used_ticker})"
 
     price = base_p
     rows = []
+    trend_dir = random.choice([-1, 1])
     for i in range(count):
-        wave = random.choice([-1, -1, 1, 1]) if i % 4 != 0 else random.choice([-1, 1])
+        if i % 6 == 0:
+            trend_dir *= -1
+        is_pullback = (i % 3 == 2)
+        step_dir = (-trend_dir) if is_pullback else trend_dir
+        body_mult = random.uniform(0.35, 0.85) if is_pullback else random.uniform(0.65, 1.55)
+
         o = price
-        body = wave * abs(random.uniform(scale * 0.35, scale * 1.10))
-        c = max(scale * 20, o + body)
-        h = max(o, c) + abs(random.uniform(scale * 0.18, scale * 0.48))
-        l = min(o, c) - abs(random.uniform(scale * 0.18, scale * 0.48))
+        c = max(scale * 20, o + step_dir * body_mult * scale)
+        wick_up = abs(random.uniform(scale * 0.20, scale * 0.70))
+        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.70))
+        h = max(o, c) + wick_up
+        l = min(o, c) - wick_dn
         rows.append((o, h, l, c))
         price = c
-    return stitch_candles(rows, scale), "MARKET FEED"
+
+    return stitch_candles(rows, scale), "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
 
 
 def _sma(values: list[float], period: int) -> list[float]:
@@ -334,10 +343,10 @@ def make_chart(
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.14, scale * 0.08)
+        pad = max((body_top - body_bot) * 0.16, scale * 0.10)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, span * 0.05)
+        box_h = max(box_top - box_bot, span * 0.055)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
