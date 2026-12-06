@@ -89,7 +89,7 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
         return []
     out = []
     min_step = scale * 0.28
-    max_step = scale * 1.20
+    max_step = scale * 1.25
     prev_c = candles[0][3]
     for idx, (o, h, l, c) in enumerate(candles):
         open_p = o if idx == 0 else prev_c
@@ -97,14 +97,14 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
         if abs(raw_diff) < min_step:
             sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
             close_p = open_p + sign * random.uniform(min_step, max_step)
-        elif abs(raw_diff) > scale * 2.3:
+        elif abs(raw_diff) > scale * 2.4:
             sign = 1.0 if raw_diff > 0 else -1.0
-            close_p = open_p + sign * random.uniform(scale * 0.70, scale * 1.40)
+            close_p = open_p + sign * random.uniform(scale * 0.75, scale * 1.45)
         else:
             close_p = c
 
-        top_w = abs(random.uniform(scale * 0.22, scale * 0.65))
-        bot_w = abs(random.uniform(scale * 0.22, scale * 0.65))
+        top_w = abs(random.uniform(scale * 0.20, scale * 0.65))
+        bot_w = abs(random.uniform(scale * 0.20, scale * 0.65))
         high_p = max(open_p, close_p) + top_w
         low_p = min(open_p, close_p) - bot_w
         out.append((open_p, high_p, low_p, close_p))
@@ -159,9 +159,9 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
 def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
     o = prev_close
     if force_green is True:
-        step = abs(random.uniform(scale * 0.55, scale * 1.25))
+        step = abs(random.uniform(scale * 0.60, scale * 1.30))
     elif force_green is False:
-        step = -abs(random.uniform(scale * 0.55, scale * 1.25))
+        step = -abs(random.uniform(scale * 0.60, scale * 1.30))
     else:
         step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.35, scale * 1.05))
     c = max(scale * 20, o + step)
@@ -181,12 +181,13 @@ def build_candles(pair: str, count: int = 32):
 
     price = base_p
     rows = []
+    # Natural trend leg with realistic pullbacks and swing structure
     main_dir = random.choice([-1, 1])
     for i in range(count):
-        if i in (9, 19):
+        if i in (8, 17, 25):
             main_dir = random.choice([main_dir, -main_dir])
 
-        pullback = (i % 3 == 2) and (random.random() < 0.70)
+        pullback = (i % 4 == 3) and (random.random() < 0.70)
         step_dir = (-main_dir) if pullback else main_dir
 
         if pullback:
@@ -344,6 +345,7 @@ def make_chart(
             )
         )
 
+    # Strictly zero boxes on signal charts; bold full-body box on exact entry candle in result charts
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
