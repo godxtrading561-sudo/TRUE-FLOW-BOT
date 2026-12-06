@@ -583,4 +583,12 @@ async def main() -> None:
         raise RuntimeError("BOT_TOKEN missing")
     req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
     bot = Bot(token=BOT_TOKEN, request=req)
-    try
+        try:
+        await run_loop(bot)
+    finally:
+        await bot.shutdown()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+    
