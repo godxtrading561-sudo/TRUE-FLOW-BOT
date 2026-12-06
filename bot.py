@@ -181,28 +181,33 @@ def build_candles(pair: str, count: int = 32):
 
     price = base_p
     rows = []
-    # Natural trend leg with realistic pullbacks and swing structure
-    main_dir = random.choice([-1, 1])
+    wave_dir = random.choice([-1, 1])
+    wave_len = random.randint(5, 8)
+    wave_step = 0
+
     for i in range(count):
-        if i in (8, 17, 25):
-            main_dir = random.choice([main_dir, -main_dir])
+        if wave_step >= wave_len:
+            wave_dir = -wave_dir if random.random() < 0.78 else wave_dir
+            wave_len = random.randint(4, 8)
+            wave_step = 0
 
-        pullback = (i % 4 == 3) and (random.random() < 0.70)
-        step_dir = (-main_dir) if pullback else main_dir
+        is_pullback = (i % 3 == 2) and (random.random() < 0.65)
+        step_dir = (-wave_dir) if is_pullback else wave_dir
 
-        if pullback:
-            body_mag = abs(random.uniform(scale * 0.30, scale * 0.75))
+        if is_pullback:
+            body_mag = abs(random.uniform(scale * 0.25, scale * 0.65))
         else:
-            body_mag = abs(random.uniform(scale * 0.65, scale * 1.50))
+            body_mag = abs(random.uniform(scale * 0.55, scale * 1.35))
 
         o = price
         c = max(scale * 20, o + step_dir * body_mag)
-        wick_up = abs(random.uniform(scale * 0.20, scale * 0.65))
-        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.65))
+        wick_up = abs(random.uniform(scale * 0.18, scale * 0.60))
+        wick_dn = abs(random.uniform(scale * 0.18, scale * 0.60))
         h = max(o, c) + wick_up
         l = min(o, c) - wick_dn
         rows.append((o, h, l, c))
         price = c
+        wave_step += 1
 
     return stitch_candles(rows, scale), "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
 
@@ -345,7 +350,6 @@ def make_chart(
             )
         )
 
-    # Strictly zero boxes on signal charts; bold full-body box on exact entry candle in result charts
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
