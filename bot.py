@@ -241,7 +241,7 @@ def make_chart(
     scale: float,
     badge_text: str = "SIGNAL",
     badge_color: str = "#1d4ed8",
-    entry_idx: int | None = None,
+    box_idx: int | None = None,
     is_win: bool = True,
 ) -> BytesIO:
     bg_color = "#05070a"
@@ -332,37 +332,24 @@ def make_chart(
             )
         )
 
-    # Box entry candle par lagta hai; result chart mein iske aage bhi candles dikhti hain
-    if entry_idx is not None and 0 <= entry_idx < len(candles):
-        eo, eh, el, ec = candles[entry_idx]
+    if box_idx is not None and 0 <= box_idx < len(candles):
+        bo, bh, bl, bc = candles[box_idx]
         pad = max(span * 0.02, scale * 0.05)
-        box_top = max(eo, ec) + pad
-        box_bot = min(eo, ec) - pad
+        box_top = max(bo, bc) + pad
+        box_bot = min(bo, bc) - pad
         box_h = max(box_top - box_bot, span * 0.035)
-        box_col = "#eab308" if badge_text == "SIGNAL" else ("#22c55e" if is_win else "#ef4444")
+        box_col = "#22c55e" if is_win else "#ef4444"
 
-        ax.axvline(x=entry_idx, color="#eab308", linewidth=1.1, linestyle="-", alpha=0.85, zorder=5)
         ax.add_patch(
             Rectangle(
-                (entry_idx - 0.42, box_bot),
-                0.84,
+                (box_idx - 0.44, box_bot),
+                0.88,
                 box_h,
                 fill=False,
                 edgecolor=box_col,
-                linewidth=1.9,
+                linewidth=2.0,
                 zorder=6,
             )
-        )
-        ax.text(
-            entry_idx + 0.48,
-            box_bot + box_h * 0.5,
-            "ENTRY",
-            color="#f8fafc",
-            fontsize=6.8,
-            fontweight="bold",
-            ha="left",
-            va="center",
-            zorder=7,
         )
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
@@ -561,9 +548,6 @@ async def run_loop(bot: Bot) -> None:
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             step = int(state.get("sent_count", 0)) + 1
 
-            # Entry candle box ke baad 2 extra candles dikhengi taaki box ke aage candles nazar aayein
-            entry_candle_idx = len(candles) - 3
-
             logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
             sig_img = make_chart(
                 pair=pair,
@@ -574,7 +558,7 @@ async def run_loop(bot: Bot) -> None:
                 scale=scale,
                 badge_text="SIGNAL",
                 badge_color="#1d4ed8",
-                entry_idx=entry_candle_idx,
+                box_idx=None,
                 is_win=True,
             )
             await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
@@ -582,6 +566,7 @@ async def run_loop(bot: Bot) -> None:
             state["sent_count"] = step
             state["last_pair"] = pair
             save_state(state)
+
             wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
             await asyncio.sleep(wait_sec)
 
@@ -589,13 +574,10 @@ async def run_loop(bot: Bot) -> None:
             acc = f"{random.uniform(93.0, 97.0):.2f}%"
             want_green = (direction == "CALL") if is_win else (direction != "CALL")
 
-            res_candles = list(candles)
-            last_p = res_candles[-1][3]
-            for i in range(2):
-                fg = want_green if i == 0 else random.choice([True, False])
-                nxt = _make_single_candle(last_p, scale, force_green=fg)
-                res_candles.append(nxt)
-                last_p = nxt[3]
+            entry_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
+            next_open_c = _make_single_candle(entry_c[3], scale, force_green=None)
+            res_candles = list(candles) + [entry_c, next_open_c]
+            target_box_idx = len(candles)
 
             badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
@@ -608,7 +590,7 @@ async def run_loop(bot: Bot) -> None:
                 scale=scale,
                 badge_text=badge_txt,
                 badge_color=badge_col,
-                entry_idx=entry_candle_idx,
+                box_idx=target_box_idx,
                 is_win=is_win,
             )
             await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
