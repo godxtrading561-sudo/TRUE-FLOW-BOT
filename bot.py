@@ -43,7 +43,7 @@ PAIRS = [
     ("GBP/USD", 88, 1.29859, 0.00020, "GBPUSD=X", True),
     ("AUD/CAD", 86, 0.94340, 0.00018, "AUDCAD=X", True),
     ("EUR/JPY", 86, 167.250, 0.03800, "EURJPY=X", True),
-    ("NZD/JPY (OTC)", 91, 88.997, 0.02500, "NZDJPY=X", True),
+    ("NZD/JPY (OTC)", 91, 86.047, 0.02200, "NZDJPY=X", True),
     ("CAD/CHF (OTC)", 86, 0.62850, 0.00018, "CADCHF=X", True),
     ("AUD/NZD (OTC)", 90, 1.22650, 0.00045, "AUDNZD=X", True),
     ("GBP/NZD (OTC)", 86, 2.15400, 0.00035, "GBPNZD=X", True),
@@ -54,8 +54,8 @@ PAIRS = [
     ("EUR/CHF (OTC)", 85, 0.93850, 0.00018, "EURCHF=X", True),
     ("GBP/JPY (OTC)", 89, 196.400, 0.04500, "GBPJPY=X", True),
     ("USD/BDT (OTC)", 93, 119.500, 0.03000, "USDBDT=X", True),
-    ("USD/IDR (OTC)", 92, 15850.0, 4.20000, "USDIDR=X", True),
-    ("USD/EGP (OTC)", 90, 49.650, 0.01500, "USDEGP=X", True),
+    ("USD/IDR (OTC)", 92, 18361.45, 1.15000, "USDIDR=X", True),
+    ("USD/EGP (OTC)", 90, 52.734, 0.00220, "USDEGP=X", True),
     ("USD/MXN (OTC)", 90, 20.180, 0.00800, "USDMXN=X", True),
     ("USD/INR (OTC)", 89, 84.420, 0.01800, "USDINR=X", True),
     ("USD/BRL (OTC)", 93, 0.16900, 0.00035, "USDBRL=X", True),
@@ -88,8 +88,8 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
     if not candles:
         return []
     out = []
-    min_step = scale * 0.25
-    max_step = scale * 1.15
+    min_step = scale * 0.28
+    max_step = scale * 1.20
     prev_c = candles[0][3]
     for idx, (o, h, l, c) in enumerate(candles):
         open_p = o if idx == 0 else prev_c
@@ -97,14 +97,14 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
         if abs(raw_diff) < min_step:
             sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
             close_p = open_p + sign * random.uniform(min_step, max_step)
-        elif abs(raw_diff) > scale * 2.2:
+        elif abs(raw_diff) > scale * 2.3:
             sign = 1.0 if raw_diff > 0 else -1.0
-            close_p = open_p + sign * random.uniform(scale * 0.65, scale * 1.35)
+            close_p = open_p + sign * random.uniform(scale * 0.70, scale * 1.40)
         else:
             close_p = c
 
-        top_w = abs(random.uniform(scale * 0.18, scale * 0.55))
-        bot_w = abs(random.uniform(scale * 0.18, scale * 0.55))
+        top_w = abs(random.uniform(scale * 0.22, scale * 0.65))
+        bot_w = abs(random.uniform(scale * 0.22, scale * 0.65))
         high_p = max(open_p, close_p) + top_w
         low_p = min(open_p, close_p) - bot_w
         out.append((open_p, high_p, low_p, close_p))
@@ -165,8 +165,8 @@ def _make_single_candle(prev_close: float, scale: float, force_green: bool | Non
     else:
         step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.35, scale * 1.05))
     c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.18, scale * 0.50))
-    bot_wick = abs(random.uniform(scale * 0.18, scale * 0.50))
+    top_wick = abs(random.uniform(scale * 0.20, scale * 0.55))
+    bot_wick = abs(random.uniform(scale * 0.20, scale * 0.55))
     h = max(o, c) + top_wick
     l = min(o, c) - bot_wick
     return (o, h, l, c)
@@ -181,18 +181,23 @@ def build_candles(pair: str, count: int = 32):
 
     price = base_p
     rows = []
-    trend_dir = random.choice([-1, 1])
+    main_dir = random.choice([-1, 1])
     for i in range(count):
-        if i % 6 == 0:
-            trend_dir *= -1
-        is_pullback = (i % 3 == 2)
-        step_dir = (-trend_dir) if is_pullback else trend_dir
-        body_mult = random.uniform(0.35, 0.85) if is_pullback else random.uniform(0.65, 1.55)
+        if i in (9, 19):
+            main_dir = random.choice([main_dir, -main_dir])
+
+        pullback = (i % 3 == 2) and (random.random() < 0.70)
+        step_dir = (-main_dir) if pullback else main_dir
+
+        if pullback:
+            body_mag = abs(random.uniform(scale * 0.30, scale * 0.75))
+        else:
+            body_mag = abs(random.uniform(scale * 0.65, scale * 1.50))
 
         o = price
-        c = max(scale * 20, o + step_dir * body_mult * scale)
-        wick_up = abs(random.uniform(scale * 0.20, scale * 0.70))
-        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.70))
+        c = max(scale * 20, o + step_dir * body_mag)
+        wick_up = abs(random.uniform(scale * 0.20, scale * 0.65))
+        wick_dn = abs(random.uniform(scale * 0.20, scale * 0.65))
         h = max(o, c) + wick_up
         l = min(o, c) - wick_dn
         rows.append((o, h, l, c))
