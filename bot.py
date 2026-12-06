@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import Rectangle
+from matplotlib.patches import FancyBboxPatch, Rectangle
 from telegram import Bot
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
@@ -43,6 +43,7 @@ _BOLD_MAP = {
 }
 
 PAIRS = [
+    ("EUR/USD", 88, 1.08500, 0.00018, "EURUSD=X", True),
     ("EUR/GBP", 90, 0.83400, 0.00018, "EURGBP=X", True),
     ("GBP/USD", 88, 1.29859, 0.00020, "GBPUSD=X", True),
     ("AUD/CAD", 86, 0.94340, 0.00018, "AUDCAD=X", True),
@@ -86,8 +87,8 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
         c_adj = c
         if abs(c_adj - o) > scale * 3.0:
             c_adj = o + (scale * 1.4 if c_adj > o else -scale * 1.4)
-        top_w = abs(random.uniform(scale * 0.04, scale * 0.22))
-        bot_w = abs(random.uniform(scale * 0.04, scale * 0.22))
+        top_w = abs(random.uniform(scale * 0.05, scale * 0.28))
+        bot_w = abs(random.uniform(scale * 0.05, scale * 0.28))
         h_adj = max(o, c_adj, min(h, max(o, c_adj) + top_w))
         l_adj = min(o, c_adj, max(l, min(o, c_adj) - bot_w))
         out.append((o, h_adj, l_adj, c_adj))
@@ -106,7 +107,7 @@ def _candidate_tickers(pair: str, primary_ticker: str | None) -> list[str]:
     return cands
 
 
-def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: int = 34):
+def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: int = 32):
     if yf is None:
         return None, None
     for ticker in _candidate_tickers(pair, primary_ticker):
@@ -147,29 +148,29 @@ def _make_single_candle(prev_close: float, scale: float, force_green: bool | Non
     else:
         step = random.gauss(0.0, scale * 0.65)
     c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.04, scale * 0.22))
-    bot_wick = abs(random.uniform(scale * 0.04, scale * 0.22))
+    top_wick = abs(random.uniform(scale * 0.06, scale * 0.30))
+    bot_wick = abs(random.uniform(scale * 0.06, scale * 0.30))
     h = max(o, c) + top_wick
     l = min(o, c) - bot_wick
     return (o, h, l, c)
 
 
-def build_candles(pair: str, count: int = 34):
+def build_candles(pair: str, count: int = 32):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
     real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
     if real and used_ticker:
         return real, f"LIVE ({used_ticker})"
 
     price = base_p
-    drift = random.choice([-0.18, 0.18]) * scale
+    drift = random.choice([-0.20, 0.20]) * scale
     rows = []
     for i in range(count):
         if i % 6 == 0:
-            drift = random.choice([-0.25, -0.08, 0.08, 0.25]) * scale
+            drift = random.choice([-0.28, -0.10, 0.10, 0.28]) * scale
         o = price
-        c = max(scale * 20, o + random.gauss(0.0, scale * 0.62) + drift)
-        h = max(o, c) + abs(random.uniform(scale * 0.04, scale * 0.22))
-        l = min(o, c) - abs(random.uniform(scale * 0.04, scale * 0.22))
+        c = max(scale * 20, o + random.gauss(0.0, scale * 0.65) + drift)
+        h = max(o, c) + abs(random.uniform(scale * 0.06, scale * 0.30))
+        l = min(o, c) - abs(random.uniform(scale * 0.06, scale * 0.30))
         rows.append((o, h, l, c))
         price = c
     return stitch_candles(rows, scale), "MARKET FEED"
@@ -183,104 +184,228 @@ def _sma(values: list[float], period: int) -> list[float]:
     return out
 
 
-def make_chart(title: str, candles, highlight_last: bool = False, is_win: bool = True) -> BytesIO:
-    fig, (ax, ax_vol) = plt.subplots(
+def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float], int]:
+    if len(closes) < 2:
+        return [50.0] * len(closes), 50
+    deltas = [0.0] + [closes[i] - closes[i - 1] for i in range(1, len(closes))]
+    gains = [max(d, 0.0) for d in deltas]
+    losses = [abs(min(d, 0.0)) for d in deltas]
+    series = []
+    for i in range(len(closes)):
+        start = max(1, i - period + 1)
+        g_avg = sum(gains[start : i + 1]) / max(1, (i - start + 1))
+        l_avg = sum(losses[start : i + 1]) / max(1, (i - start + 1))
+        if l_avg == 0 and g_avg == 0:
+            rsi_val = 50.0
+        elif l_avg == 0:
+            rsi_val = 78.0
+        else:
+            rs = g_avg / l_avg
+            rsi_val = 100.0 - (100.0 / (1.0 + rs))
+        series.append(max(12.0, min(88.0, rsi_val)))
+    return series, int(round(series[-1]))
+
+
+def _fmt_price(val: float, scale: float) -> str:
+    if scale >= 1.0:
+        return f"{val:.1f}"
+    if scale >= 0.01:
+        return f"{val:.3f}"
+    return f"{val:.5f}"
+
+
+def make_chart(
+    pair: str,
+    direction: str,
+    payout: str,
+    entry_time: str,
+    candles,
+    scale: float,
+    badge_text: str = "SIGNAL",
+    badge_color: str = "#1d4ed8",
+    highlight_last: bool = False,
+    is_win: bool = True,
+) -> BytesIO:
+    fig = plt.figure(figsize=(10.4, 5.2), dpi=160, facecolor="#000000")
+    gs = fig.add_gridspec(
         2,
         1,
-        figsize=(9.0, 4.8),
-        dpi=160,
-        sharex=True,
-        gridspec_kw={"height_ratios": [4.2, 1.0], "hspace": 0.06},
+        left=0.035,
+        right=0.915,
+        top=0.84,
+        bottom=0.14,
+        height_ratios=[4.3, 1.15],
+        hspace=0.10,
     )
-    bg = "#0b0e17"
-    panel_bg = "#0f1422"
-    fig.patch.set_facecolor(bg)
-    ax.set_facecolor(panel_bg)
-    ax_vol.set_facecolor(panel_bg)
+    ax = fig.add_subplot(gs[0], facecolor="#000000")
+    ax_rsi = fig.add_subplot(gs[1], facecolor="#000000", sharex=ax)
+
+    clean_pair = pair.replace(" (OTC)", "").replace("/", "")
+    side_txt = "BUY" if direction == "CALL" else "SELL"
+
+    fig.text(0.035, 0.945, clean_pair, color="#e2e8f0", fontsize=8.8, fontweight="bold", ha="left", va="center")
+    fig.text(
+        0.035,
+        0.905,
+        f"{clean_pair} | M1 | {side_txt} | {payout} Payout | {entry_time} UTC+5:30",
+        color="#94a3b8",
+        fontsize=7.6,
+        ha="left",
+        va="center",
+    )
+
+    badge_patch = FancyBboxPatch(
+        (0.845, 0.908),
+        0.070,
+        0.044,
+        boxstyle="round,pad=0.006,rounding_size=0.008",
+        facecolor=badge_color,
+        edgecolor="none",
+        transform=fig.transFigure,
+        clip_on=False,
+    )
+    fig.patches.append(badge_patch)
+    fig.text(
+        0.880,
+        0.930,
+        badge_text,
+        color="#ffffff",
+        fontsize=7.5,
+        fontweight="bold",
+        ha="center",
+        va="center",
+    )
 
     lows = [c[2] for c in candles]
     highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
-    span = max(max(highs) - min(lows), 1e-6)
-    ax.set_ylim(min(lows) - span * 0.08, max(highs) + span * 0.08)
-    ax.set_xlim(-0.8, len(candles) + 0.4)
+    span = max(max(highs) - min(lows), scale * 0.5, 1e-6)
+    y_min = min(lows) - span * 0.10
+    y_max = max(highs) + span * 0.10
+    ax.set_ylim(y_min, y_max)
+    ax.set_xlim(-0.8, len(candles) - 0.2)
 
-    ax.yaxis.tick_right()
-    ax.yaxis.get_major_formatter().set_useOffset(False)
-    ax.tick_params(axis="y", colors="#94a3b8", labelsize=8)
-    ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-    ax_vol.tick_params(axis="both", which="both", bottom=False, left=False, labelbottom=False, labelleft=False)
-
-    last_price = candles[-1][3]
-    ax.axhline(last_price, color="#38bdf8", linestyle=":", linewidth=1.0, alpha=0.75, zorder=1)
+    ax.text(
+        0.50,
+        0.48,
+        "TRUE FLOW BOT",
+        transform=ax.transAxes,
+        color="#ffffff",
+        alpha=0.08,
+        fontsize=15,
+        fontweight="bold",
+        ha="center",
+        va="center",
+        zorder=1,
+    )
 
     xs = list(range(len(candles)))
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#facc15", linewidth=1.15, alpha=0.88, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.88, zorder=4)
+    sma_fast = _sma(closes, 4)
+    sma_slow = _sma(closes, 10)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=0.95, alpha=0.85, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=0.95, alpha=0.75, zorder=4)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        wick_col = "#22c55e" if bull else "#f87171"
-        ax.plot([idx, idx], [l, h], color=wick_col, linewidth=1.35, zorder=2)
-        body_h = max(abs(c - o), span * 0.006)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.25, zorder=2)
+        body_h = max(abs(c - o), span * 0.005)
         ax.add_patch(
             Rectangle(
-                (idx - 0.32, min(o, c)),
-                0.64,
+                (idx - 0.26, min(o, c)),
+                0.52,
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.8,
+                linewidth=0.7,
                 zorder=3,
             )
         )
-        vol_h = max(0.15, (abs(c - o) / span) * 6.0 + ((h - l) / span) * 1.5)
-        ax_vol.add_patch(
-            Rectangle(
-                (idx - 0.28, 0.0),
-                0.56,
-                vol_h,
-                facecolor=col,
-                edgecolor=col,
-                linewidth=0.5,
-                alpha=0.85,
-            )
-        )
-
-    ax_vol.set_ylim(0.0, 2.2)
 
     if highlight_last and candles:
         last_idx = len(candles) - 1
         _, lh, ll, _ = candles[-1]
-        pad_y = max(span * 0.012, span * 0.005)
+        pad = max(span * 0.015, scale * 0.05)
         box_col = "#22c55e" if is_win else "#ef4444"
         ax.add_patch(
             Rectangle(
-                (last_idx - 0.46, ll - pad_y),
-                0.92,
-                max((lh + pad_y) - (ll - pad_y), span * 0.016),
+                (last_idx - 0.44, ll - pad),
+                0.88,
+                max((lh + pad) - (ll - pad), span * 0.02),
                 fill=False,
                 edgecolor=box_col,
-                linewidth=2.4,
+                linewidth=2.0,
                 zorder=6,
             )
         )
 
-    ax.set_title(title, loc="left", color="#f1f5f9", fontsize=10, fontweight="bold", pad=10)
-    for axis in (ax, ax_vol):
-        for sp in ["top", "left"]:
-            axis.spines[sp].set_visible(False)
-        for sp in ["right", "bottom"]:
-            axis.spines[sp].set_color("#1e293b")
-    ax.grid(axis="y", color="#1e293b", linestyle="--", linewidth=0.6, alpha=0.65)
+    y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
+    ax.set_yticks(y_ticks)
+    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.2)
+    ax.yaxis.tick_right()
+    ax.tick_params(axis="y", length=0, pad=5)
+    ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
+    ax.axhline(y_min, color="#334155", linewidth=0.8)
 
-    plt.tight_layout()
+    rsi_series, rsi_last = _calc_rsi_series(closes, 14)
+    ax_rsi.set_ylim(0.0, 100.0)
+    ax_rsi.axhline(0.0, color="#334155", linewidth=0.8)
+    for idx, r_val in enumerate(rsi_series):
+        r_col = "#16a34a" if r_val >= 50.0 else "#ef4444"
+        ax_rsi.add_patch(
+            Rectangle(
+                (idx - 0.36, 0.0),
+                0.72,
+                r_val,
+                facecolor=r_col,
+                edgecolor="none",
+                alpha=0.95,
+            )
+        )
+
+    tick_indices = list(range(0, len(candles), 3))
+    now_clock = datetime.strptime(entry_time, "%H:%M")
+    tick_labels = []
+    for idx in tick_indices:
+        offset_min = idx - (len(candles) - 1)
+        dt_lbl = now_clock + timedelta(minutes=offset_min)
+        tick_labels.append(dt_lbl.strftime("%H:%M"))
+
+    ax_rsi.set_xticks(tick_indices)
+    ax_rsi.set_xticklabels(tick_labels, color="#94a3b8", fontsize=7.2)
+    ax_rsi.tick_params(axis="x", length=0, pad=5)
+    ax_rsi.set_yticks([])
+    ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
+
+    ax_rsi.text(
+        0.005,
+        0.22,
+        "RSI",
+        transform=ax_rsi.transAxes,
+        color="#94a3b8",
+        fontsize=7.0,
+        ha="left",
+        va="center",
+    )
+
+    for axis in (ax, ax_rsi):
+        for sp in axis.spines.values():
+            sp.set_visible(False)
+
+    fig.text(0.855, 0.075, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.2, ha="left", va="center")
+    fig.text(
+        0.965,
+        0.032,
+        "TRUE FLOW BOT | 1M OTC CHART",
+        color="#64748b",
+        fontsize=6.8,
+        ha="right",
+        va="center",
+    )
+
     buf = BytesIO()
     buf.name = "chart.png"
-    plt.savefig(buf, format="png", facecolor=bg)
+    plt.savefig(buf, format="png", facecolor="#000000")
     plt.close(fig)
     buf.seek(0)
     return buf
@@ -395,14 +520,25 @@ async def run_loop(bot: Bot) -> None:
             ]
             pool = [x for x in eligible if x[0] != last_pair] or eligible
             pair, payout = random.choice(pool)
+            _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[0])
 
-            candles, src = await asyncio.to_thread(build_candles, pair, 34)
+            candles, src = await asyncio.to_thread(build_candles, pair, 32)
             recent = candles[-6:]
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             step = int(state.get("sent_count", 0)) + 1
 
             logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
-            sig_img = make_chart(f"{pair}  •  Signal ({direction})", candles, highlight_last=False)
+            sig_img = make_chart(
+                pair=pair,
+                direction=direction,
+                payout=payout,
+                entry_time=entry_str,
+                candles=candles,
+                scale=scale,
+                badge_text="SIGNAL",
+                badge_color="#1d4ed8",
+                highlight_last=False,
+            )
             await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
 
             state["sent_count"] = step
@@ -414,13 +550,24 @@ async def run_loop(bot: Bot) -> None:
 
             is_win = random.random() < 0.94
             acc = f"{random.uniform(93.0, 97.0):.2f}%"
-            _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[0])
             want_green = (direction == "CALL") if is_win else (direction != "CALL")
             next_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
             res_candles = list(candles) + [next_c]
 
-            res_label = "PROFIT (ITM)" if is_win else "LOSS (OTM)"
-            res_img = make_chart(f"{pair}  •  {res_label} ({direction})", res_candles, highlight_last=True, is_win=is_win)
+            badge_txt = "PROFIT" if is_win else "LOSS"
+            badge_col = "#15803d" if is_win else "#b91c1c"
+            res_img = make_chart(
+                pair=pair,
+                direction=direction,
+                payout=payout,
+                entry_time=entry_str,
+                candles=res_candles,
+                scale=scale,
+                badge_text=badge_txt,
+                badge_color=badge_col,
+                highlight_last=True,
+                is_win=is_win,
+            )
             await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
 
             state = load_state()
@@ -441,13 +588,4 @@ async def run_loop(bot: Bot) -> None:
 async def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN missing")
-    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
-    bot = Bot(token=BOT_TOKEN, request=req)
-    try:
-        await run_loop(bot)
-    finally:
-        await bot.shutdown()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
+    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30
