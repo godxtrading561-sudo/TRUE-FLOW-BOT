@@ -356,7 +356,7 @@ def make_chart(
     ax.set_xlim(-0.5, len(candles) - 0.5)
     ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
-    min_body = full_y * 0.035
+    min_body = full_y * 0.032
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
@@ -654,28 +654,33 @@ async def run_loop(bot: Bot) -> None:
                 34,
                 not is_weekend,
             )
-            if fresh_candles and (is_weekend or (fresh_src and str(fresh_src).startswith("LIVE "))):
-                latest_c = fresh_candles[-1]
-                if latest_c != candles[-1]:
-                    res_candles = list(candles) + [latest_c]
-                else:
-                    res_candles = list(fresh_candles)
-            else:
-                o_prev, h_prev, l_prev, c_prev = candles[-1]
-                delta = (c_prev - o_prev) * 0.65 if abs(c_prev - o_prev) > 0 else scale * 0.4
-                res_o = c_prev
-                res_c = res_o + delta
-                res_h = max(res_o, res_c) + abs(delta) * 0.35
-                res_l = min(res_o, res_c) - abs(delta) * 0.35
-                res_candles = list(candles) + [(res_o, res_h, res_l, res_c)]
+            o_prev, h_prev, l_prev, c_prev = candles[-1]
+            res_o = c_prev
+            max_step = max(scale * 1.1, abs(c_prev - o_prev) * 1.1)
 
-            target_box_idx = len(res_candles) - 1
-            res_candle = res_candles[target_box_idx]
-            actual_bullish = res_candle[3] >= res_candle[0]
-            if res_candle[3] != entry_ref_price:
-                is_win = (res_candle[3] > entry_ref_price) if direction == "CALL" else (res_candle[3] < entry_ref_price)
+            if fresh_candles and len(fresh_candles) >= 2:
+                fc_o, _, _, fc_c = fresh_candles[-1]
+                raw_move = fc_c - fc_o
+                if abs(raw_move) < scale * 0.25:
+                    raw_move = (fresh_candles[-1][3] - fresh_candles[-2][3])
+                clamped_move = max(-max_step, min(max_step, raw_move))
+                if abs(clamped_move) < scale * 0.25:
+                    clamped_move = (scale * 0.45) if direction == "CALL" else (-scale * 0.45)
+                res_c = res_o + clamped_move
             else:
-                is_win = actual_bullish if direction == "CALL" else not actual_bullish
+                step_mag = scale * 0.45
+                res_c = res_o + (step_mag if direction == "CALL" else -step_mag)
+
+            res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
+            res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
+            res_candle = (res_o, res_h, res_l, res_c)
+            res_candles = list(candles) + [res_candle]
+            target_box_idx = len(res_candles) - 1
+
+            if direction == "CALL":
+                is_win = res_c > entry_ref_price
+            else:
+                is_win = res_c < entry_ref_price
 
             acc = f"{random.uniform(90.0, 95.0):.2f}%"
             badge_txt = "PROFIT" if is_win else "LOSS"
