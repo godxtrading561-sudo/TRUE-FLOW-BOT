@@ -4,6 +4,9 @@ import logging
 import os
 import random
 import signal
+import urllib.error
+import urllib.parse
+import urllib.request
 from datetime import datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -35,7 +38,11 @@ STATE_FILE = Path("bot_state.json")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
+OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
+OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
+
+_OTC_QUOTA_EXHAUSTED = False
 
 PAIRS = [
     ("EUR/USD", 88, 1.08500, 0.00018, "EURUSD=X", True),
@@ -112,6 +119,64 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
     return out
 
 
+def _to_otcharts_symbol(pair: str) -> str:
+    clean = pair.replace(" (OTC)", "").replace("/", "").strip().upper()
+    if "(OTC)" in pair:
+        return f"{clean}_otc"
+    return clean
+
+
+def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
+    global _OTC_QUOTA_EXHAUSTED
+    if not OTC_API_KEY or _OTC_QUOTA_EXHAUSTED:
+        return None, None
+
+    symbol = _to_otcharts_symbol(pair)
+    venue = "otc" if "(OTC)" in pair else "quotex"
+    query = urllib.parse.urlencode({
+        "venue": venue,
+        "symbol": symbol,
+        "tf": 60,
+        "limit": max(count, 20),
+    })
+    url = f"{OTCHARTS_BASE_URL}/v1/candles?{query}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {OTC_API_KEY}",
+            "Accept": "application/json",
+            "User-Agent": "TrueFlowBot/1.0",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        raw_candles = payload.get("candles") or []
+        rows = []
+        for item in raw_candles[-count:]:
+            o = float(item["open"])
+            h = float(item["high"])
+            l = float(item["low"])
+            c = float(item["close"])
+            if h >= max(o, c) and l <= min(o, c):
+                rows.append((o, h, l, c))
+        if len(rows) >= 12:
+            return stitch_candles(rows, scale), f"OTCHARTS ({symbol})"
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 402, 403, 429):
+            logger.warning("OTCharts HTTP %s for %s", exc.code, symbol)
+            if exc.code == 429:
+                _OTC_QUOTA_EXHAUSTED = True
+        else:
+            logger.debug("OTCharts HTTP error %s for %s", exc.code, symbol)
+    except Exception as exc:
+        logger.debug("OTCharts fetch error for %s: %s", symbol, exc)
+
+    return None, None
+
+
 def _candidate_tickers(pair: str, primary_ticker: str | None) -> list[str]:
     clean = pair.replace(" (OTC)", "").replace("/", "").strip()
     cands: list[str] = []
@@ -174,6 +239,11 @@ def _make_single_candle(prev_close: float, scale: float, force_green: bool | Non
 
 def build_candles(pair: str, count: int = 32):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
+
+    otc_real, otc_src = fetch_otcharts_candles_sync(pair, scale, count)
+    if otc_real and otc_src:
+        return otc_real, otc_src
+
     if "(OTC)" not in pair:
         real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
         if real and used_ticker:
@@ -181,7 +251,6 @@ def build_candles(pair: str, count: int = 32):
 
     price = base_p
     rows = []
-    # Natural waves with pullbacks and occasional mini-swings
     wave_dir = random.choice([-1, 1])
     wave_len = random.randint(4, 7)
     wave_step = 0
@@ -645,3 +714,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+
