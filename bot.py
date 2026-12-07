@@ -237,17 +237,20 @@ def _make_single_candle(prev_close: float, scale: float, force_green: bool | Non
     return (o, h, l, c)
 
 
-def build_candles(pair: str, count: int = 32):
+def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
-
-    otc_real, otc_src = fetch_otcharts_candles_sync(pair, scale, count)
-    if otc_real and otc_src:
-        return otc_real, otc_src
 
     if "(OTC)" not in pair:
         real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
         if real and used_ticker:
             return real, f"LIVE ({used_ticker})"
+        if require_real_live:
+            return None, None
+
+    if not require_real_live and OTC_API_KEY and not _OTC_QUOTA_EXHAUSTED:
+        otc_real, otc_src = fetch_otcharts_candles_sync(pair, scale, count)
+        if otc_real and otc_src:
+            return otc_real, otc_src
 
     price = base_p
     rows = []
@@ -420,7 +423,6 @@ def make_chart(
             )
         )
 
-    # Zero boxes on signal charts; bold full-body box strictly on entry candle in result charts
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
@@ -599,8 +601,8 @@ async def run_loop(bot: Bot) -> None:
     try:
         chat = await bot.get_chat(chat_id=CHANNEL_ID)
         logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
-    except TelegramError as exc:
-        logger.warning("get_chat warning: %s", exc)
+        except TelegramError as exc:
+            logger.warning("get_chat warning: %s", exc)
 
     while not stop.is_set():
         try:
@@ -620,21 +622,52 @@ async def run_loop(bot: Bot) -> None:
             last_pair = state.get("last_pair", "")
 
             is_weekend = sig_dt.weekday() >= 5
-            base_pool = (
-                [p for p in ACTIVE_PAIRS if "(OTC)" in p[0]]
-                if is_weekend
-                else ACTIVE_PAIRS
-            ) or ACTIVE_PAIRS
+            if is_weekend:
+                base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" in p[0] and p[1] >= 80]
+            else:
+                base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0] and p[1] >= 80]
 
-            eligible = [
-                (p[0], f"{min(95, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))}%")
-                for p in base_pool
-            ]
+            if not base_pool:
+                logger.warning("No eligible >=80%% pairs for current session")
+                await asyncio.sleep(15)
+                continue
+
+            eligible = []
+            for p in base_pool:
+                adj_payout = min(95, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))
+                if adj_payout >= 80:
+                    eligible.append((p[0], f"{adj_payout}%"))
+
             pool = [x for x in eligible if x[0] != last_pair] or eligible
-            pair, payout = random.choice(pool)
-            _, _, _, scale, _, _ = PAIR_MAP.get(pair, PAIRS[0])
+            random.shuffle(pool)
 
-            candles, src = await asyncio.to_thread(build_candles, pair, 32)
+            pair = None
+            payout = None
+            candles = None
+            src = None
+            scale = None
+
+            for cand_pair, cand_payout in pool:
+                _, _, _, cand_scale, _, _ = PAIR_MAP.get(cand_pair, PAIRS[0])
+                c_data, c_src = await asyncio.to_thread(
+                    build_candles,
+                    cand_pair,
+                    32,
+                    not is_weekend,
+                )
+                if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
+                    pair = cand_pair
+                    payout = cand_payout
+                    candles = c_data
+                    src = c_src
+                    scale = cand_scale
+                    break
+
+            if not candles or not pair:
+                logger.warning("Weekday real live chart data unavailable right now, retrying next cycle")
+                await asyncio.sleep(20)
+                continue
+
             recent = candles[-6:]
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             step = int(state.get("sent_count", 0)) + 1
@@ -714,4 +747,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-
