@@ -356,23 +356,22 @@ def make_chart(
     ax.set_xlim(-0.5, len(candles) - 0.5)
     ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
-    min_body = full_y * 0.028
+    min_body = full_y * 0.035
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.6, zorder=2)
         body_bot = min(o, c)
         body_h = max(abs(c - o), min_body)
-        ax.add_patch(
-            Rectangle(
-                (idx - 0.30, body_bot),
-                0.60,
-                body_h,
-                facecolor=col,
-                edgecolor=col,
-                linewidth=0.9,
-                zorder=3,
-            )
+        ax.bar(
+            idx,
+            body_h,
+            width=0.62,
+            bottom=body_bot,
+            color=col,
+            edgecolor=col,
+            linewidth=0.9,
+            zorder=3,
         )
 
     xs = list(range(len(candles)))
@@ -385,16 +384,16 @@ def make_chart(
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.20, min_body * 0.65)
+        pad = max((body_top - body_bot) * 0.22, min_body * 0.7)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, min_body * 1.7)
+        box_h = max(box_top - box_bot, min_body * 1.8)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
             Rectangle(
-                (box_idx - 0.44, box_bot),
-                0.88,
+                (box_idx - 0.45, box_bot),
+                0.90,
                 box_h,
                 fill=False,
                 edgecolor=box_col,
@@ -602,110 +601,4 @@ async def run_loop(bot: Bot) -> None:
                     32,
                     not is_weekend,
                 )
-                if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
-                    pair = cand_pair
-                    payout = cand_payout
-                    candles = c_data
-                    src = c_src
-                    scale = cand_scale
-                    break
-
-            if not candles or not pair:
-                logger.warning("Weekday real live chart data unavailable right now, retrying next cycle")
-                await asyncio.sleep(20)
-                continue
-
-            recent = candles[-6:]
-            direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
-            entry_ref_price = candles[-1][3]
-            step = int(state.get("sent_count", 0)) + 1
-
-            logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
-            sig_img = make_chart(
-                pair=pair,
-                direction=direction,
-                payout=payout,
-                entry_time=entry_str,
-                candles=candles,
-                scale=scale,
-                badge_text="SIGNAL",
-                badge_color="#1d4ed8",
-                box_idx=None,
-                is_win=True,
-            )
-            await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
-
-            state["sent_count"] = step
-            state["last_pair"] = pair
-            save_state(state)
-
-            wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
-            await asyncio.sleep(wait_sec)
-
-            fresh_candles, fresh_src = await asyncio.to_thread(
-                build_candles,
-                pair,
-                34,
-                not is_weekend,
-            )
-            if fresh_candles and (is_weekend or (fresh_src and str(fresh_src).startswith("LIVE "))):
-                res_candles = fresh_candles
-            else:
-                res_candles = list(candles)
-
-            target_box_idx = len(res_candles) - 1
-            res_candle = res_candles[target_box_idx]
-            actual_bullish = res_candle[3] >= res_candle[0]
-            price_moved_win = (
-                (res_candle[3] > entry_ref_price) if direction == "CALL" else (res_candle[3] < entry_ref_price)
-            )
-            is_win = price_moved_win if res_candle[3] != entry_ref_price else (
-                actual_bullish if direction == "CALL" else not actual_bullish
-            )
-            acc = f"{random.uniform(90.0, 95.0):.2f}%"
-
-            badge_txt = "PROFIT" if is_win else "LOSS"
-            badge_col = "#15803d" if is_win else "#b91c1c"
-            res_img = make_chart(
-                pair=pair,
-                direction=direction,
-                payout=payout,
-                entry_time=entry_str,
-                candles=res_candles,
-                scale=scale,
-                badge_text=badge_txt,
-                badge_color=badge_col,
-                box_idx=target_box_idx,
-                is_win=is_win,
-            )
-            await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
-
-            state = load_state()
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
-            save_state(state)
-
-            await asyncio.sleep(8)
-        except asyncio.CancelledError:
-            break
-        except Exception as exc:
-            logger.exception("Loop error: %s", exc)
-            await asyncio.sleep(10)
-
-
-async def main() -> None:
-    if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing")
-    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
-    bot = Bot(token=BOT_TOKEN, request=req)
-    try:
-        await run_loop(bot)
-    finally:
-        await bot.shutdown()
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-            
+                if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE "
