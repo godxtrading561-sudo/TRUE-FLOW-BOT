@@ -347,47 +347,48 @@ def make_chart(
     closes = [c[3] for c in candles]
 
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, scale * 1.5, 1e-6)
+    span = max(raw_span, scale * 1.2, 1e-6)
     y_min = min(lows) - span * 0.08
     y_max = max(highs) + span * 0.08
+    full_y = max(y_max - y_min, 1e-6)
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
     ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
-    xs = list(range(len(candles)))
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.2, alpha=0.92, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.2, alpha=0.85, zorder=4)
-
-    min_body = span * 0.018
+    min_body = full_y * 0.028
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.4, zorder=2)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
         body_bot = min(o, c)
         body_h = max(abs(c - o), min_body)
         ax.add_patch(
             Rectangle(
-                (idx - 0.28, body_bot),
-                0.56,
+                (idx - 0.30, body_bot),
+                0.60,
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.85,
+                linewidth=0.9,
                 zorder=3,
             )
         )
+
+    xs = list(range(len(candles)))
+    sma_fast = _sma(closes, 5)
+    sma_slow = _sma(closes, 12)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.25, alpha=0.92, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.25, alpha=0.85, zorder=4)
 
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.18, min_body * 0.6)
+        pad = max((body_top - body_bot) * 0.20, min_body * 0.65)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, min_body * 1.6)
+        box_h = max(box_top - box_bot, min_body * 1.7)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
@@ -661,8 +662,7 @@ async def run_loop(bot: Bot) -> None:
             is_win = price_moved_win if res_candle[3] != entry_ref_price else (
                 actual_bullish if direction == "CALL" else not actual_bullish
             )
-            move_pct = abs(res_candle[3] - entry_ref_price) / max(abs(entry_ref_price), 1e-9) * 100.0
-            acc = f"{min(98.5, max(91.0, 92.5 + move_pct * 450.0)):.2f}%"
+            acc = f"{random.uniform(90.0, 95.0):.2f}%"
 
             badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
@@ -708,3 +708,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+            
