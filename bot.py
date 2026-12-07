@@ -601,8 +601,8 @@ async def run_loop(bot: Bot) -> None:
     try:
         chat = await bot.get_chat(chat_id=CHANNEL_ID)
         logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
-        except TelegramError as exc:
-            logger.warning("get_chat warning: %s", exc)
+    except Exception as exc:
+              logger.warning("get_chat warning: %s", exc)
 
     while not stop.is_set():
         try:
@@ -747,3 +747,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
