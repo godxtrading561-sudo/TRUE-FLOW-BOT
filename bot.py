@@ -620,12 +620,12 @@ async def poll_dm_commands(bot: Bot) -> None:
         if msg.chat.type != "private":
             continue
 
-        state = load_state()
-               owner_id = int(state.get("owner_id") or 0)
+                state = load_state()
+        owner_id = int(state.get("owner_id") or 0)
         if owner_id == 0:
             owner_id = msg.from_user.id if msg.from_user else msg.chat.id
             state["owner_id"] = owner_id
-        elif msg.from_user and msg.from_user.id != owner_id:
+
             continue
 
         parsed_ch, parsed_target = _parse_dm_target_command(msg.text)
