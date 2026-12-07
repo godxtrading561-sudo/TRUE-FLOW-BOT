@@ -602,7 +602,7 @@ async def run_loop(bot: Bot) -> None:
                     32,
                     not is_weekend,
                 )
-                                if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
+                if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
                     pair = cand_pair
                     payout = cand_payout
                     candles = c_data
@@ -724,4 +724,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
