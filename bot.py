@@ -298,7 +298,7 @@ def make_chart(
         left=0.015,
         right=0.920,
         top=0.87,
-        bottom=0.085,
+        bottom=0.075,
         height_ratios=[4.5, 1.15],
         hspace=0.10,
     )
@@ -307,7 +307,6 @@ def make_chart(
 
     clean_pair = pair.replace(" (OTC)", "-OTC").replace("/", "")
     side_txt = "BUY" if direction == "CALL" else "SELL"
-    tf_label = "1M OTC CHART" if "(OTC)" in pair else "1M CHART"
 
     fig.text(0.015, 0.952, clean_pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
     fig.text(
@@ -347,11 +346,10 @@ def make_chart(
     highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
 
-    med_range = sorted(max(1e-9, h - l) for _, h, l, _ in candles)[len(candles) // 2]
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, med_range * 14.0, scale * 4.0, 1e-6)
-    y_min = min(lows) - span * 0.10
-    y_max = max(highs) + span * 0.10
+    span = max(raw_span, scale * 1.5, 1e-6)
+    y_min = min(lows) - span * 0.08
+    y_max = max(highs) + span * 0.08
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
@@ -363,11 +361,11 @@ def make_chart(
     ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.2, alpha=0.92, zorder=4)
     ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.2, alpha=0.85, zorder=4)
 
-    min_body = max(span * 0.008, med_range * 0.12)
+    min_body = span * 0.018
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.35, zorder=2)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.4, zorder=2)
         body_bot = min(o, c)
         body_h = max(abs(c - o), min_body)
         ax.add_patch(
@@ -377,7 +375,7 @@ def make_chart(
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.8,
+                linewidth=0.85,
                 zorder=3,
             )
         )
@@ -412,7 +410,7 @@ def make_chart(
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
 
-    rsi_series, rsi_last = _calc_rsi_series(closes, 14)
+    rsi_series, _ = _calc_rsi_series(closes, 14)
     ax_rsi.set_ylim(0.0, 100.0)
     ax_rsi.axhline(0.0, color="#334155", linewidth=0.8)
     for idx, r_val in enumerate(rsi_series):
@@ -456,17 +454,6 @@ def make_chart(
     for axis in (ax, ax_rsi):
         for sp in axis.spines.values():
             sp.set_visible(False)
-
-    fig.text(0.865, 0.042, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.4, ha="left", va="center")
-    fig.text(
-        0.985,
-        0.018,
-        f"TRUE FLOW BOT | {tf_label}",
-        color="#94a3b8",
-        fontsize=7.0,
-        ha="right",
-        va="center",
-    )
 
     buf = BytesIO()
     buf.name = "chart.png"
@@ -721,4 +708,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-                
