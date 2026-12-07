@@ -95,27 +95,10 @@ def stitch_candles(candles: list[tuple[float, float, float, float]], scale: floa
     if not candles:
         return []
     out = []
-    min_step = scale * 0.25
-    max_step = scale * 1.35
-    prev_c = candles[0][3]
-    for idx, (o, h, l, c) in enumerate(candles):
-        open_p = o if idx == 0 else prev_c
-        raw_diff = c - open_p
-        if abs(raw_diff) < min_step:
-            sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
-            close_p = open_p + sign * random.uniform(min_step, max_step)
-        elif abs(raw_diff) > scale * 2.5:
-            sign = 1.0 if raw_diff > 0 else -1.0
-            close_p = open_p + sign * random.uniform(scale * 0.70, scale * 1.50)
-        else:
-            close_p = c
-
-        top_w = abs(random.uniform(scale * 0.16, scale * 0.65))
-        bot_w = abs(random.uniform(scale * 0.16, scale * 0.65))
-        high_p = max(open_p, close_p) + top_w
-        low_p = min(open_p, close_p) - bot_w
-        out.append((open_p, high_p, low_p, close_p))
-        prev_c = close_p
+    for o, h, l, c in candles:
+        high_p = max(o, h, l, c)
+        low_p = min(o, h, l, c)
+        out.append((o, high_p, low_p, c))
     return out
 
 
@@ -215,7 +198,7 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
                 if h >= max(o, c) and l <= min(o, c):
                     rows.append((o, h, l, c))
             if len(rows) >= 12:
-                return stitch_candles(rows, scale), ticker
+                return rows, ticker
         except Exception:
             continue
     return None, None
@@ -282,7 +265,7 @@ def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
         price = c
         wave_step += 1
 
-    return stitch_candles(rows, scale), "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
+    return rows, "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
 
 
 def _sma(values: list[float], period: int) -> list[float]:
@@ -602,7 +585,7 @@ async def run_loop(bot: Bot) -> None:
         chat = await bot.get_chat(chat_id=CHANNEL_ID)
         logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
     except Exception as exc:
-              logger.warning("get_chat warning: %s", exc)
+        logger.warning("get_chat warning: %s", exc)
 
     while not stop.is_set():
         try:
@@ -747,4 +730,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
+ 
