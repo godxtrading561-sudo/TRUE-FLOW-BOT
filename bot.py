@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import urllib.error
 import urllib.parse
@@ -35,9 +36,10 @@ logger = logging.getLogger("signal_bot")
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("bot_state.json")
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
+DEFAULT_CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
+DAILY_TRADE_LIMIT = int(os.getenv("DAILY_TRADE_LIMIT", "0") or "0")
 OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
 
@@ -88,6 +90,25 @@ def b(text: str) -> str:
         else:
             out.append(ch)
     return "".join(out)
+
+
+def _normalize_ascii(text: str) -> str:
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0x1D5D4 <= code <= 0x1D5ED:
+            out.append(chr(65 + (code - 0x1D5D4)))
+        elif 0x1D5EE <= code <= 0x1D607:
+            out.append(chr(97 + (code - 0x1D5EE)))
+        elif 0x1D7EC <= code <= 0x1D7F5:
+            out.append(chr(48 + (code - 0x1D7EC)))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _fmt_num_2d(n: int) -> str:
+    return b(f"{max(0, int(n)):02d}")
 
 
 def _to_otcharts_symbol(pair: str) -> str:
@@ -347,7 +368,7 @@ def make_chart(
     closes = [c[3] for c in candles]
 
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, scale * 1.2, 1e-6)
+    span = max(raw_span, scale * 2.5, 1e-6)
     y_min = min(lows) - span * 0.08
     y_max = max(highs) + span * 0.08
     full_y = max(y_max - y_min, 1e-6)
@@ -356,44 +377,46 @@ def make_chart(
     ax.set_xlim(-0.5, len(candles) - 0.5)
     ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
-    min_body = full_y * 0.032
+    min_body = max(full_y * 0.055, scale * 0.35)
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.6, zorder=2)
+        wick_hi = max(h, max(o, c) + min_body * 0.35)
+        wick_lo = min(l, min(o, c) - min_body * 0.35)
+        ax.vlines(idx, wick_lo, wick_hi, colors=col, linewidth=1.8, zorder=2)
         body_bot = min(o, c)
         body_h = max(abs(c - o), min_body)
         ax.bar(
             idx,
             body_h,
-            width=0.62,
+            width=0.72,
             bottom=body_bot,
             color=col,
             edgecolor=col,
-            linewidth=0.9,
+            linewidth=1.0,
             zorder=3,
         )
 
     xs = list(range(len(candles)))
     sma_fast = _sma(closes, 5)
     sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.25, alpha=0.92, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.25, alpha=0.85, zorder=4)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.35, alpha=0.95, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.35, alpha=0.90, zorder=4)
 
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.22, min_body * 0.7)
+        pad = max((body_top - body_bot) * 0.25, min_body * 0.75)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, min_body * 1.8)
+        box_h = max(box_top - box_bot, min_body * 1.9)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
             Rectangle(
-                (box_idx - 0.45, box_bot),
-                0.90,
+                (box_idx - 0.46, box_bot),
+                0.92,
                 box_h,
                 fill=False,
                 edgecolor=box_col,
@@ -496,14 +519,51 @@ def fmt_result(pair: str, direction: str, is_win: bool, acc: str) -> str:
     ])
 
 
+def fmt_daily_summary(total: int, won: int, lost: int) -> str:
+    return "\n".join([
+        f"📈 {b('TOTAL TRADES')}: {_fmt_num_2d(total)}",
+        f"🟩 {b('WON')}: {_fmt_num_2d(won)}",
+        f"🟥 {b('LOST')}: {_fmt_num_2d(lost)}",
+        "",
+        f"💎 {b('POWERED BY TRUE FLOW')} • {b('CORE')} 💎",
+    ])
+
+
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
 def load_state() -> dict:
-    base = {"owner_id": ADMIN_CHAT_ID or None, "sent_count": 0, "wins": 0, "losses": 0, "last_pair": ""}
+    today_str = now_ist().strftime("%Y-%m-%d")
+    base = {
+        "owner_id": ADMIN_CHAT_ID or None,
+        "channel_id": DEFAULT_CHANNEL_ID,
+        "daily_limit": DAILY_TRADE_LIMIT,
+        "last_update_id": 0,
+        "sent_count": 0,
+        "wins": 0,
+        "losses": 0,
+        "last_pair": "",
+        "day_date": today_str,
+        "daily_sent": 0,
+        "daily_wins": 0,
+        "daily_losses": 0,
+        "summary_sent_for_day": False,
+    }
     if not STATE_FILE.exists():
         return base
     try:
         base.update(json.loads(STATE_FILE.read_text(encoding="utf-8")))
     except Exception:
         pass
+    if not base.get("channel_id") and DEFAULT_CHANNEL_ID:
+        base["channel_id"] = DEFAULT_CHANNEL_ID
+    if base.get("day_date") != today_str:
+        base["day_date"] = today_str
+        base["daily_sent"] = 0
+        base["daily_wins"] = 0
+        base["daily_losses"] = 0
+        base["summary_sent_for_day"] = False
     return base
 
 
@@ -513,21 +573,102 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-def now_ist() -> datetime:
-    return datetime.now(IST)
+def _parse_dm_target_command(raw_text: str) -> tuple[str | None, int | None]:
+    norm = _normalize_ascii(raw_text or "").strip()
+    if not norm:
+        return None, None
+
+    ch_match = re.search(r"(-\d{6,}|@[A-Za-z0-9_]{4,})", norm)
+    channel_val = ch_match.group(1) if ch_match else None
+
+    tail = norm[ch_match.end() :] if ch_match else norm
+    nums = re.findall(r"\b(\d{1,4})\b", tail)
+    if not nums:
+        all_nums = re.findall(r"\b(\d{1,4})\b", norm)
+        if channel_val and channel_val.startswith("-"):
+            ch_digits = channel_val.lstrip("-")
+            all_nums = [n for n in all_nums if n != ch_digits]
+        nums = all_nums
+
+    if not nums:
+        return channel_val, None
+    target_val = int(nums[-1])
+    if target_val <= 0:
+        return channel_val, None
+    return channel_val, target_val
 
 
-async def post_to_channel(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
-    if not CHANNEL_ID:
+async def poll_dm_commands(bot: Bot) -> None:
+    state = load_state()
+    offset = int(state.get("last_update_id", 0)) + 1
+    try:
+        updates = await bot.get_updates(offset=offset, timeout=2, allowed_updates=["message"])
+    except Exception as exc:
+        logger.debug("get_updates skipped/error: %s", exc)
+        return
+
+    if not updates:
+        return
+
+    max_uid = int(state.get("last_update_id", 0))
+    for upd in updates:
+        if upd.update_id > max_uid:
+            max_uid = upd.update_id
+        msg = upd.message
+        if not msg or not msg.text:
+            continue
+        if msg.chat.type != "private":
+            continue
+
+        state = load_state()
+               owner_id = int(state.get("owner_id") or 0)
+        if owner_id == 0:
+            owner_id = msg.from_user.id if msg.from_user else msg.chat.id
+            state["owner_id"] = owner_id
+        elif msg.from_user and msg.from_user.id != owner_id:
+            continue
+
+        parsed_ch, parsed_target = _parse_dm_target_command(msg.text)
+        active_ch = parsed_ch or str(state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
+
+        if parsed_target is not None and active_ch:
+            state["channel_id"] = active_ch
+            state["daily_limit"] = parsed_target
+            state["summary_sent_for_day"] = False
+            state["last_update_id"] = max_uid
+            save_state(state)
+            try:
+                await bot.send_message(
+                    chat_id=msg.chat.id,
+                    text=(
+                        f"✅ {b('TARGET UPDATED')}\n"
+                        f"📡 {b('CHANNEL ID')}: <code>{active_ch}</code>\n"
+                        f"🎯 {b('TODAY TRADE TARGET')}: {b(str(parsed_target))}"
+                    ),
+                    parse_mode=ParseMode.HTML,
+                )
+            except Exception:
+                pass
+        else:
+            state["last_update_id"] = max_uid
+            save_state(state)
+
+    state = load_state()
+    state["last_update_id"] = max_uid
+    save_state(state)
+
+
+async def post_to_channel(bot: Bot, chat_id: str, text: str, photo: BytesIO | None = None) -> None:
+    if not chat_id:
         logger.error("CHANNEL_ID missing")
         return
     for attempt in range(1, 6):
         try:
             if photo is not None:
                 photo.seek(0)
-                await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text, parse_mode=ParseMode.HTML)
+                await bot.send_photo(chat_id=chat_id, photo=photo, caption=text, parse_mode=ParseMode.HTML)
             else:
-                await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
+                await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
             return
         except Exception as exc:
             logger.warning("Post attempt %d failed: %s", attempt, exc)
@@ -544,14 +685,39 @@ async def run_loop(bot: Bot) -> None:
             pass
 
     logger.info("Bot loop started at %s IST", now_ist().strftime("%H:%M:%S"))
-    try:
-        chat = await bot.get_chat(chat_id=CHANNEL_ID)
-        logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
-    except Exception as exc:
-        logger.warning("get_chat warning: %s", exc)
+    init_state = load_state()
+    init_ch = str(init_state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
+    if init_ch:
+        try:
+            chat = await bot.get_chat(chat_id=init_ch)
+            logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
+        except Exception as exc:
+            logger.warning("get_chat warning: %s", exc)
 
     while not stop.is_set():
         try:
+            await poll_dm_commands(bot)
+            state = load_state()
+            target_channel = str(state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
+            daily_limit = int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0)
+
+            if not target_channel:
+                logger.info("Waiting for CHANNEL ID and TODAY TRADE TARGET via bot DM...")
+                await asyncio.sleep(10)
+                continue
+
+            if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
+                if not state.get("summary_sent_for_day", False):
+                    total_d = int(state.get("daily_sent", 0))
+                    won_d = int(state.get("daily_wins", 0))
+                    lost_d = int(state.get("daily_losses", 0))
+                    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
+                    state = load_state()
+                    state["summary_sent_for_day"] = True
+                    save_state(state)
+                await asyncio.sleep(15)
+                continue
+
             now_dt = now_ist()
             if now_dt.second > 48:
                 await asyncio.sleep(60 - now_dt.second)
@@ -619,8 +785,9 @@ async def run_loop(bot: Bot) -> None:
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             entry_ref_price = candles[-1][3]
             step = int(state.get("sent_count", 0)) + 1
+            d_step = int(state.get("daily_sent", 0)) + 1
 
-            logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
+            logger.info("Signal #%d (Daily %d/%d) | %s (%s) | %s | %s | Entry=%s", step, d_step, daily_limit, pair, payout, src, direction, entry_str)
             sig_img = make_chart(
                 pair=pair,
                 direction=direction,
@@ -633,9 +800,11 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=None,
                 is_win=True,
             )
-            await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
+            await post_to_channel(bot, target_channel, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
 
+            state = load_state()
             state["sent_count"] = step
+            state["daily_sent"] = d_step
             state["last_pair"] = pair
             save_state(state)
 
@@ -697,14 +866,28 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=target_box_idx,
                 is_win=is_win,
             )
-            await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
+            await post_to_channel(bot, target_channel, fmt_result(pair, direction, is_win, acc), photo=res_img)
 
             state = load_state()
             if is_win:
                 state["wins"] = int(state.get("wins", 0)) + 1
+                state["daily_wins"] = int(state.get("daily_wins", 0)) + 1
             else:
                 state["losses"] = int(state.get("losses", 0)) + 1
+                state["daily_losses"] = int(state.get("daily_losses", 0)) + 1
             save_state(state)
+
+            daily_limit = int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0)
+            if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
+                if not state.get("summary_sent_for_day", False):
+                    total_d = int(state.get("daily_sent", 0))
+                    won_d = int(state.get("daily_wins", 0))
+                    lost_d = int(state.get("daily_losses", 0))
+                    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
+                    state = load_state()
+                    state["summary_sent_for_day"] = True
+                    save_state(state)
+                continue
 
             after_dt = now_ist()
             if after_dt.second >= 43:
@@ -729,3 +912,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
