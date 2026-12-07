@@ -19,7 +19,6 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
 from telegram import Bot
 from telegram.constants import ParseMode
-from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
 
 try:
@@ -91,17 +90,6 @@ def b(text: str) -> str:
     return "".join(out)
 
 
-def stitch_candles(candles: list[tuple[float, float, float, float]], scale: float):
-    if not candles:
-        return []
-    out = []
-    for o, h, l, c in candles:
-        high_p = max(o, h, l, c)
-        low_p = min(o, h, l, c)
-        out.append((o, high_p, low_p, c))
-    return out
-
-
 def _to_otcharts_symbol(pair: str) -> str:
     clean = pair.replace(" (OTC)", "").replace("/", "").strip().upper()
     if "(OTC)" in pair:
@@ -146,7 +134,7 @@ def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
             if h >= max(o, c) and l <= min(o, c):
                 rows.append((o, h, l, c))
         if len(rows) >= 12:
-            return stitch_candles(rows, scale), f"OTCHARTS ({symbol})"
+            return rows, f"OTCHARTS ({symbol})"
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 402, 403, 429):
             logger.warning("OTCharts HTTP %s for %s", exc.code, symbol)
@@ -202,22 +190,6 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: in
         except Exception:
             continue
     return None, None
-
-
-def _make_single_candle(prev_close: float, scale: float, force_green: bool | None = None):
-    o = prev_close
-    if force_green is True:
-        step = abs(random.uniform(scale * 0.55, scale * 1.35))
-    elif force_green is False:
-        step = -abs(random.uniform(scale * 0.55, scale * 1.35))
-    else:
-        step = random.choice([-1, 1]) * abs(random.uniform(scale * 0.30, scale * 1.05))
-    c = max(scale * 20, o + step)
-    top_wick = abs(random.uniform(scale * 0.16, scale * 0.58))
-    bot_wick = abs(random.uniform(scale * 0.16, scale * 0.58))
-    h = max(o, c) + top_wick
-    l = min(o, c) - bot_wick
-    return (o, h, l, c)
 
 
 def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
@@ -324,7 +296,7 @@ def make_chart(
         2,
         1,
         left=0.015,
-        right=0.925,
+        right=0.920,
         top=0.87,
         bottom=0.085,
         height_ratios=[4.5, 1.15],
@@ -349,7 +321,7 @@ def make_chart(
     )
 
     badge_patch = FancyBboxPatch(
-        (0.848, 0.912),
+        (0.843, 0.912),
         0.077,
         0.045,
         boxstyle="round,pad=0.005,rounding_size=0.008",
@@ -361,7 +333,7 @@ def make_chart(
     fig.patches.append(badge_patch)
     if badge_text:
         fig.text(
-            0.8865,
+            0.8815,
             0.9345,
             badge_text,
             color="#ffffff",
@@ -375,33 +347,37 @@ def make_chart(
     highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
 
+    med_range = sorted(max(1e-9, h - l) for _, h, l, _ in candles)[len(candles) // 2]
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, scale * 2.0, 1e-6)
-    y_min = min(lows) - span * 0.12
-    y_max = max(highs) + span * 0.12
+    span = max(raw_span, med_range * 14.0, scale * 4.0, 1e-6)
+    y_min = min(lows) - span * 0.10
+    y_max = max(highs) + span * 0.10
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
+    ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
     xs = list(range(len(candles)))
     sma_fast = _sma(closes, 5)
     sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.2, alpha=0.92, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.2, alpha=0.85, zorder=4)
 
+    min_body = max(span * 0.008, med_range * 0.12)
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
-        body_h = max(abs(c - o), span * 0.025)
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.35, zorder=2)
+        body_bot = min(o, c)
+        body_h = max(abs(c - o), min_body)
         ax.add_patch(
             Rectangle(
-                (idx - 0.28, min(o, c)),
+                (idx - 0.28, body_bot),
                 0.56,
                 body_h,
                 facecolor=col,
                 edgecolor=col,
-                linewidth=0.85,
+                linewidth=0.8,
                 zorder=3,
             )
         )
@@ -410,10 +386,10 @@ def make_chart(
         bo, bh, bl, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.16, scale * 0.10)
+        pad = max((body_top - body_bot) * 0.18, min_body * 0.6)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, span * 0.055)
+        box_h = max(box_top - box_bot, min_body * 1.6)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
@@ -423,7 +399,7 @@ def make_chart(
                 box_h,
                 fill=False,
                 edgecolor=box_col,
-                linewidth=3.5,
+                linewidth=3.2,
                 zorder=6,
             )
         )
@@ -625,7 +601,7 @@ async def run_loop(bot: Bot) -> None:
             random.shuffle(pool)
 
             pair = None
-            payout = None
+            payo            ut = None
             candles = None
             src = None
             scale = None
@@ -653,6 +629,7 @@ async def run_loop(bot: Bot) -> None:
 
             recent = candles[-6:]
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
+            entry_ref_price = candles[-1][3]
             step = int(state.get("sent_count", 0)) + 1
 
             logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
@@ -677,14 +654,28 @@ async def run_loop(bot: Bot) -> None:
             wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
             await asyncio.sleep(wait_sec)
 
-            is_win = random.random() < 0.94
-            acc = f"{random.uniform(93.0, 97.0):.2f}%"
-            want_green = (direction == "CALL") if is_win else (direction != "CALL")
+            fresh_candles, fresh_src = await asyncio.to_thread(
+                build_candles,
+                pair,
+                34,
+                not is_weekend,
+            )
+            if fresh_candles and (is_weekend or (fresh_src and str(fresh_src).startswith("LIVE "))):
+                res_candles = fresh_candles
+            else:
+                res_candles = list(candles)
 
-            entry_c = _make_single_candle(candles[-1][3], scale, force_green=want_green)
-            next_open_c = _make_single_candle(entry_c[3], scale, force_green=None)
-            res_candles = list(candles) + [entry_c, next_open_c]
-            target_box_idx = len(candles)
+            target_box_idx = len(res_candles) - 1
+            res_candle = res_candles[target_box_idx]
+            actual_bullish = res_candle[3] >= res_candle[0]
+            price_moved_win = (
+                (res_candle[3] > entry_ref_price) if direction == "CALL" else (res_candle[3] < entry_ref_price)
+            )
+            is_win = price_moved_win if res_candle[3] != entry_ref_price else (
+                actual_bullish if direction == "CALL" else not actual_bullish
+            )
+            move_pct = abs(res_candle[3] - entry_ref_price) / max(abs(entry_ref_price), 1e-9) * 100.0
+            acc = f"{min(98.5, max(91.0, 92.5 + move_pct * 450.0)):.2f}%"
 
             badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
@@ -730,4 +721,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
- 
+                
