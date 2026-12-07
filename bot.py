@@ -40,8 +40,10 @@ DEFAULT_CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
 DAILY_TRADE_LIMIT = int(os.getenv("DAILY_TRADE_LIMIT", "0") or "0")
+AUTO_STOP_HOUR = 22  # 10:00 PM IST
 OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
+ACTIVATE_LINE = "━" * 31
 
 _OTC_QUOTA_EXHAUSTED = False
 
@@ -519,6 +521,18 @@ def fmt_result(pair: str, direction: str, is_win: bool, acc: str) -> str:
     ])
 
 
+def fmt_activated(channel_id: str, target_trades: int) -> str:
+    return "\n".join([
+        f"🟢 {b('TRUE FLOW BOT')} • {b('ACTIVATED')} ⚡",
+        ACTIVATE_LINE,
+        f"📡 {b('CHANNEL ID')} ──▶ {channel_id}",
+        f"🎯 {b('TODAY TRADE TARGET')} ──▶ {b(str(target_trades))}",
+        f"🕒 {b('TIME ZONE')} ──▶ {b('UTC+5:30')}",
+        ACTIVATE_LINE,
+        f"💎 {b('STATUS')} : {b('READY FOR SIGNALS')} ✅",
+    ])
+
+
 def fmt_daily_summary(total: int, won: int, lost: int) -> str:
     return "\n".join([
         f"📈 {b('TOTAL TRADES')}: {_fmt_num_2d(total)}",
@@ -537,6 +551,7 @@ def load_state() -> dict:
     today_str = now_ist().strftime("%Y-%m-%d")
     base = {
         "owner_id": ADMIN_CHAT_ID or None,
+        "bot_active": False,
         "channel_id": DEFAULT_CHANNEL_ID,
         "daily_limit": DAILY_TRADE_LIMIT,
         "last_update_id": 0,
@@ -560,6 +575,7 @@ def load_state() -> dict:
         base["channel_id"] = DEFAULT_CHANNEL_ID
     if base.get("day_date") != today_str:
         base["day_date"] = today_str
+        base["bot_active"] = False
         base["daily_sent"] = 0
         base["daily_wins"] = 0
         base["daily_losses"] = 0
@@ -602,7 +618,7 @@ async def poll_dm_commands(bot: Bot) -> None:
     state = load_state()
     offset = int(state.get("last_update_id", 0)) + 1
     try:
-        updates = await bot.get_updates(offset=offset, timeout=2, allowed_updates=["message"])
+            updates = await bot.get_updates(offset=offset, timeout=2, allowed_updates=["message"])
     except Exception as exc:
         logger.debug("get_updates skipped/error: %s", exc)
         return
@@ -620,12 +636,12 @@ async def poll_dm_commands(bot: Bot) -> None:
         if msg.chat.type != "private":
             continue
 
-                state = load_state()
+        state = load_state()
         owner_id = int(state.get("owner_id") or 0)
         if owner_id == 0:
             owner_id = msg.from_user.id if msg.from_user else msg.chat.id
             state["owner_id"] = owner_id
-
+        elif msg.from_user and msg.from_user.id != owner_id:
             continue
 
         parsed_ch, parsed_target = _parse_dm_target_command(msg.text)
@@ -634,17 +650,14 @@ async def poll_dm_commands(bot: Bot) -> None:
         if parsed_target is not None and active_ch:
             state["channel_id"] = active_ch
             state["daily_limit"] = parsed_target
+            state["bot_active"] = True
             state["summary_sent_for_day"] = False
             state["last_update_id"] = max_uid
             save_state(state)
             try:
                 await bot.send_message(
                     chat_id=msg.chat.id,
-                    text=(
-                        f"✅ {b('TARGET UPDATED')}\n"
-                        f"📡 {b('CHANNEL ID')}: <code>{active_ch}</code>\n"
-                        f"🎯 {b('TODAY TRADE TARGET')}: {b(str(parsed_target))}"
-                    ),
+                    text=fmt_activated(active_ch, parsed_target),
                     parse_mode=ParseMode.HTML,
                 )
             except Exception:
@@ -675,6 +688,20 @@ async def post_to_channel(bot: Bot, chat_id: str, text: str, photo: BytesIO | No
             await asyncio.sleep(3 * attempt)
 
 
+async def _send_summary_if_needed(bot: Bot, target_channel: str) -> None:
+    state = load_state()
+    if state.get("summary_sent_for_day", False):
+        return
+    total_d = int(state.get("daily_sent", 0))
+    won_d = int(state.get("daily_wins", 0))
+    lost_d = int(state.get("daily_losses", 0))
+    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
+    state = load_state()
+    state["summary_sent_for_day"] = True
+    state["bot_active"] = False
+    save_state(state)
+
+
 async def run_loop(bot: Bot) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -700,22 +727,23 @@ async def run_loop(bot: Bot) -> None:
             state = load_state()
             target_channel = str(state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
             daily_limit = int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0)
+            is_active = bool(state.get("bot_active", False))
 
-            if not target_channel:
-                logger.info("Waiting for CHANNEL ID and TODAY TRADE TARGET via bot DM...")
-                await asyncio.sleep(10)
+            now_check = now_ist()
+            if now_check.hour >= AUTO_STOP_HOUR:
+                if is_active and target_channel:
+                    await _send_summary_if_needed(bot, target_channel)
+                logger.info("10:00 PM IST reached — bot session auto-closed.")
+                break
+
+            if not is_active or not target_channel:
+                logger.info("Bot is inactive. Send CHANNEL ID and TODAY TRADE TARGET via bot DM to activate...")
+                await asyncio.sleep(5)
                 continue
 
             if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
-                if not state.get("summary_sent_for_day", False):
-                    total_d = int(state.get("daily_sent", 0))
-                    won_d = int(state.get("daily_wins", 0))
-                    lost_d = int(state.get("daily_losses", 0))
-                    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
-                    state = load_state()
-                    state["summary_sent_for_day"] = True
-                    save_state(state)
-                await asyncio.sleep(15)
+                await _send_summary_if_needed(bot, target_channel)
+                await asyncio.sleep(10)
                 continue
 
             now_dt = now_ist()
@@ -727,6 +755,11 @@ async def run_loop(bot: Bot) -> None:
                 await asyncio.sleep(target_s - now_dt.second)
 
             sig_dt = now_ist()
+            if sig_dt.hour >= AUTO_STOP_HOUR:
+                await _send_summary_if_needed(bot, target_channel)
+                logger.info("10:00 PM IST reached before signal — bot session auto-closed.")
+                break
+
             entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
             close_dt = entry_dt + timedelta(minutes=1)
             entry_str = entry_dt.strftime("%H:%M")
@@ -879,15 +912,13 @@ async def run_loop(bot: Bot) -> None:
 
             daily_limit = int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0)
             if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
-                if not state.get("summary_sent_for_day", False):
-                    total_d = int(state.get("daily_sent", 0))
-                    won_d = int(state.get("daily_wins", 0))
-                    lost_d = int(state.get("daily_losses", 0))
-                    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
-                    state = load_state()
-                    state["summary_sent_for_day"] = True
-                    save_state(state)
+                await _send_summary_if_needed(bot, target_channel)
                 continue
+
+            if now_ist().hour >= AUTO_STOP_HOUR:
+                await _send_summary_if_needed(bot, target_channel)
+                logger.info("10:00 PM IST reached after trade — bot session auto-closed.")
+                break
 
             after_dt = now_ist()
             if after_dt.second >= 43:
@@ -912,4 +943,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
