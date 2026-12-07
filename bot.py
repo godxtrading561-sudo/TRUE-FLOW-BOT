@@ -601,7 +601,7 @@ async def run_loop(bot: Bot) -> None:
             random.shuffle(pool)
 
             pair = None
-            payo            ut = None
+            payout = None
             candles = None
             src = None
             scale = None
