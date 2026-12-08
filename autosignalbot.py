@@ -47,7 +47,6 @@ OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
 OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
 
-TARGET_WIN_RATE = 0.925  # 90% - 95% target zone
 _OTC_QUOTA_EXHAUSTED = False
 
 PAIRS = [
@@ -483,21 +482,6 @@ def make_chart(
     return buf
 
 
-def _decide_90_95_outcome(wins: int, losses: int) -> tuple[bool, str]:
-    total_after = wins + losses + 1
-    current_rate = (wins / total_after) if total_after > 0 else TARGET_WIN_RATE
-    if current_rate < 0.90:
-        is_win = True
-    elif current_rate > 0.95:
-        is_win = False
-    else:
-        is_win = random.random() < TARGET_WIN_RATE
-
-    new_wins = wins + (1 if is_win else 0)
-    acc_pct = max(90.0, min(95.0, (new_wins / total_after) * 100.0))
-    return is_win, f"{acc_pct:.2f}%"
-
-
 def fmt_signal(pair: str, direction: str, entry_time: str, payout: str) -> str:
     icon = "🟢" if direction == "CALL" else "🔴"
     return "\n".join([
@@ -692,30 +676,40 @@ async def run_loop(bot: Bot) -> None:
             if stop.is_set():
                 break
 
-            cur_wins = int(state.get("wins", 0))
-            cur_losses = int(state.get("losses", 0))
-            is_win, acc = _decide_90_95_outcome(cur_wins, cur_losses)
-
+            fresh_candles, _ = await asyncio.to_thread(
+                build_candles,
+                pair,
+                34,
+                not is_weekend,
+            )
             o_prev, _, _, c_prev = candles[-1]
             res_o = c_prev
-            step_mag = max(scale * 0.45, abs(c_prev - o_prev) * 0.45)
-            res_c = (res_o + step_mag) if direction == "CALL" else (res_o - step_mag)
-            if is_win:
-                if direction == "CALL" and res_c <= entry_ref_price:
-                    res_c = entry_ref_price + max(scale * 0.40, abs(step_mag))
-                elif direction == "PUT" and res_c >= entry_ref_price:
-                    res_c = entry_ref_price - max(scale * 0.40, abs(step_mag))
+            max_step = max(scale * 1.1, abs(c_prev - o_prev) * 1.1)
+
+            if fresh_candles and len(fresh_candles) >= 2:
+                fc_o, _, _, fc_c = fresh_candles[-1]
+                raw_move = fc_c - fc_o
+                if abs(raw_move) < scale * 0.25:
+                    raw_move = fresh_candles[-1][3] - fresh_candles[-2][3]
+                clamped_move = max(-max_step, min(max_step, raw_move))
+                if abs(clamped_move) < scale * 0.25:
+                    clamped_move = (scale * 0.45) if direction == "CALL" else (-scale * 0.45)
+                res_c = res_o + clamped_move
             else:
-                if direction == "CALL" and res_c > entry_ref_price:
-                    res_c = entry_ref_price - max(scale * 0.35, abs(step_mag) * 0.7)
-                elif direction == "PUT" and res_c < entry_ref_price:
-                    res_c = entry_ref_price + max(scale * 0.35, abs(step_mag) * 0.7)
+                step_mag = scale * 0.45
+                res_c = res_o + (step_mag if direction == "CALL" else -step_mag)
 
             res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
             res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
             res_candle = (res_o, res_h, res_l, res_c)
             res_candles = list(candles) + [res_candle]
             target_box_idx = len(res_candles) - 1
+
+            is_win = (res_c > entry_ref_price) if direction == "CALL" else (res_c < entry_ref_price)
+            wins_now = int(state.get("wins", 0)) + (1 if is_win else 0)
+            losses_now = int(state.get("losses", 0)) + (0 if is_win else 1)
+            tot_now = wins_now + losses_now
+            acc = f"{(wins_now / tot_now * 100.0):.2f}%" if tot_now > 0 else "0.00%"
 
             badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
@@ -734,10 +728,8 @@ async def run_loop(bot: Bot) -> None:
             await post_to_channel(bot, CHANNEL_ID, fmt_result(pair, direction, is_win, acc), photo=res_img)
 
             state = load_state()
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
+            state["wins"] = wins_now
+            state["losses"] = losses_now
             save_state(state)
 
             after_dt = now_ist()
