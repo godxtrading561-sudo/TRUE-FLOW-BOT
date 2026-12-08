@@ -605,7 +605,8 @@ def fmt_session_results(slots: list[dict]) -> str:
     for idx, s in enumerate(slots, start=1):
         res_label = "WIN" if s.get("status") == "WIN" else "LOSS"
         res_icon = "✅" if s.get("status") == "WIN" else "❌"
-        lines.append(on}")
+        lines.append(
+            f"{b(f'{idx:02d}')} 💠 {b('M1')} {b(s['code'])} • {b(s['time'])} • {b(res_label)} {res_icon}")
     lines.extend([
         RESULT_LINE,
         f"✅ {b('WINS')}     : {_fmt_num_2d(wins)}",
@@ -837,5 +838,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-
-            f"{b(f'{idx:02d}')} 💠 {b('M1')} {b(s['code'])} • {b(s['time'])} • {b(res_label)} {res_ic
