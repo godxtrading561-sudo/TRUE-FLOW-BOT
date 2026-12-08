@@ -148,7 +148,7 @@ def fetch_otcharts_candles_sync(pair: str, count: int = 32):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         raw_candles = payload.get("candles") or []
         rows = []
@@ -196,6 +196,7 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, count: int = 32):
                 progress=False,
                 auto_adjust=False,
                 threads=False,
+                timeout=8,
             )
             if df is None or df.empty:
                 continue
@@ -613,7 +614,7 @@ def fmt_total_summary(total: int, won: int, lost: int) -> str:
     ])
 
 
-def looad_state() -> dict:
+def load_state() -> dict:
     base = {
         "slots": [],
         "current_slot_idx": 0,
@@ -745,12 +746,19 @@ async def run_loop(bot: Bot) -> None:
             _, _, _, scale, _, _ = PAIR_MAP.get(pair_name, PAIRS[0])
             is_weekend = now_ist().weekday() >= 5
 
-            candles, _ = await asyncio.to_thread(
-                build_candles,
-                pair_name,
-                34,
-                not is_weekend,
-            )
+            try:
+                candles, _ = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        build_candles,
+                        pair_name,
+                        34,
+                        not is_weekend,
+                    ),
+                    timeout=15.0,
+                )
+            except Exception:
+                candles = None
+
             if not candles or len(candles) < 3:
                 candles, _ = build_candles(pair_name, 34, require_real_live=False)
 
@@ -803,4 +811,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
