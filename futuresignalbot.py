@@ -324,6 +324,26 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
+def _pick_slot_direction(pair_name: str, is_weekend: bool) -> str:
+    try:
+        candles, _ = build_candles(pair_name, count=24, require_real_live=not is_weekend)
+    except Exception:
+        candles = None
+
+    if candles and len(candles) >= 14:
+        closes = [c[3] for c in candles]
+        sma_fast = _sma(closes, 5)
+        sma_slow = _sma(closes, 12)
+        _, rsi_last = _calc_rsi_series(closes, 14)
+        if sma_fast[-1] > sma_slow[-1] and rsi_last >= 50:
+            return "CALL"
+        if sma_fast[-1] < sma_slow[-1] and rsi_last <= 50:
+            return "PUT"
+        return "CALL" if sma_fast[-1] >= sma_slow[-1] else "PUT"
+
+    return random.choice(["CALL", "PUT"])
+
+
 def _fmt_price(val: float, scale: float) -> str:
     if scale >= 1.0:
         return f"{val:.2f}"
@@ -547,7 +567,7 @@ def _generate_batch_slots(start_dt: datetime, count: int, is_weekend: bool) -> l
         pair_name = chosen[0]
         prev_pair = pair_name
         payout_val = min(95, max(77, chosen[1] + random.choice([-2, -1, 0, 1, 2])))
-        direction = random.choice(["CALL", "PUT"])
+        direction = _pick_slot_direction(pair_name, is_weekend)
 
         slots.append({
             "index": idx + 1,
@@ -606,7 +626,8 @@ def fmt_session_results(slots: list[dict]) -> str:
         res_label = "WIN" if s.get("status") == "WIN" else "LOSS"
         res_icon = "✅" if s.get("status") == "WIN" else "❌"
         lines.append(
-            f"{b(f'{idx:02d}')} 💠 {b('M1')} {b(s['code'])} • {b(s['time'])} • {b(res_label)} {res_icon}")
+            f"{b(f'{idx:02d}')} 💠 {b('M1')} {b(s['code'])} • {b(s['time'])} • {b(res_label)} {res_icon}"
+        )
     lines.extend([
         RESULT_LINE,
         f"✅ {b('WINS')}     : {_fmt_num_2d(wins)}",
@@ -838,3 +859,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
