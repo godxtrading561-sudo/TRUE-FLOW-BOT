@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import random
-import re
 import signal
 import urllib.error
 import urllib.parse
@@ -31,20 +30,22 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-logger = logging.getLogger("signal_bot")
+logger = logging.getLogger("autosignalbot")
 
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("bot_state.json")
-BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-DEFAULT_CHANNEL_ID = os.getenv("CHANNEL_ID", "").strip()
-ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
+
+BOT_TOKEN = (
+    os.getenv("AUTO_SIGNAL_BOT_TOKEN", "").strip()
+    or os.getenv("BOT_TOKEN", "").strip()
+)
+CHANNEL_ID = (
+    os.getenv("AUTO_SIGNAL_BOT_CHANNEL_ID", "").strip()
+    or os.getenv("CHANNEL_ID", "").strip()
+)
 OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
-DAILY_TRADE_LIMIT = int(os.getenv("DAILY_TRADE_LIMIT", "0") or "0")
-MAX_TRADE_LIMIT = 300
-AUTO_STOP_HOUR = 22  # 10:00 PM IST
 OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
-ACTIVATE_LINE = "━" * 31
 
 _OTC_QUOTA_EXHAUSTED = False
 
@@ -95,25 +96,6 @@ def b(text: str) -> str:
     return "".join(out)
 
 
-def _normalize_ascii(text: str) -> str:
-    out = []
-    for ch in text:
-        code = ord(ch)
-        if 0x1D5D4 <= code <= 0x1D5ED:
-            out.append(chr(65 + (code - 0x1D5D4)))
-        elif 0x1D5EE <= code <= 0x1D607:
-            out.append(chr(97 + (code - 0x1D5EE)))
-        elif 0x1D7EC <= code <= 0x1D7F5:
-            out.append(chr(48 + (code - 0x1D7EC)))
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def _fmt_num_2d(n: int) -> str:
-    return b(f"{max(0, int(n)):02d}")
-
-
 def _to_otcharts_symbol(pair: str) -> str:
     clean = pair.replace(" (OTC)", "").replace("/", "").strip().upper()
     if "(OTC)" in pair:
@@ -121,7 +103,7 @@ def _to_otcharts_symbol(pair: str) -> str:
     return clean
 
 
-def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
+def fetch_otcharts_candles_sync(pair: str, count: int = 32):
     global _OTC_QUOTA_EXHAUSTED
     if not OTC_API_KEY or _OTC_QUOTA_EXHAUSTED:
         return None, None
@@ -140,7 +122,7 @@ def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
         headers={
             "Authorization": f"Bearer {OTC_API_KEY}",
             "Accept": "application/json",
-            "User-Agent": "TrueFlowBot/1.0",
+            "User-Agent": "TrueFlowAutoBot/24x7",
         },
         method="GET",
     )
@@ -164,8 +146,6 @@ def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
             logger.warning("OTCharts HTTP %s for %s", exc.code, symbol)
             if exc.code == 429:
                 _OTC_QUOTA_EXHAUSTED = True
-        else:
-            logger.debug("OTCharts HTTP error %s for %s", exc.code, symbol)
     except Exception as exc:
         logger.debug("OTCharts fetch error for %s: %s", symbol, exc)
 
@@ -184,7 +164,7 @@ def _candidate_tickers(pair: str, primary_ticker: str | None) -> list[str]:
     return cands
 
 
-def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: int = 32):
+def fetch_yf_sync(pair: str, primary_ticker: str | None, count: int = 32):
     if yf is None:
         return None, None
     for ticker in _candidate_tickers(pair, primary_ticker):
@@ -236,14 +216,14 @@ def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
 
     if "(OTC)" not in pair:
-        real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
+        real, used_ticker = fetch_yf_sync(pair, ticker, count)
         if real and used_ticker:
             return _sanitize_candles(real, scale), f"LIVE ({used_ticker})"
         if require_real_live:
             return None, None
 
     if not require_real_live and OTC_API_KEY and not _OTC_QUOTA_EXHAUSTED:
-        otc_real, otc_src = fetch_otcharts_candles_sync(pair, scale, count)
+        otc_real, otc_src = fetch_otcharts_candles_sync(pair, count)
         if otc_real and otc_src:
             return _sanitize_candles(otc_real, scale), otc_src
 
@@ -417,13 +397,11 @@ def make_chart(
         )
 
     xs = list(range(len(candles)))
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.35, alpha=0.95, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.35, alpha=0.90, zorder=4)
+    ax.plot(xs, _sma(closes, 5), color="#f59e0b", linewidth=1.35, alpha=0.95, zorder=4)
+    ax.plot(xs, _sma(closes, 12), color="#38bdf8", linewidth=1.35, alpha=0.90, zorder=4)
 
     if box_idx is not None and 0 <= box_idx < len(candles):
-        bo, bh, bl, bc = candles[box_idx]
+        bo, _, _, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
         pad = max((body_top - body_bot) * 0.25, min_body * 0.70)
@@ -481,7 +459,6 @@ def make_chart(
     ax_rsi.tick_params(axis="x", length=0, pad=5)
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
-
     ax_rsi.text(
         0.005,
         0.22,
@@ -538,75 +515,17 @@ def fmt_result(pair: str, direction: str, is_win: bool, acc: str) -> str:
     ])
 
 
-def fmt_activated(channel_id: str, target_trades: int) -> str:
-    return "\n".join([
-        f"🟢 {b('TRUE FLOW BOT')} • {b('ACTIVATED')} ⚡",
-        ACTIVATE_LINE,
-        f"📡 {b('CHANNEL ID')} ──▶ {channel_id}",
-        f"🎯 {b('TODAY TRADE TARGET')} ──▶ {b(str(target_trades))}",
-        f"🕒 {b('TIME ZONE')} ──▶ {b('UTC+5:30')}",
-        ACTIVATE_LINE,
-        f"💎 {b('STATUS')} : {b('READY FOR SIGNALS')} ✅",
-    ])
-
-
-def fmt_deactivated(channel_id: str) -> str:
-    return "\n".join([
-        f"🔴 {b('TRUE FLOW BOT')} • {b('DEACTIVATED')} 🛑",
-        ACTIVATE_LINE,
-        f"📡 {b('CHANNEL ID')} ──▶ {channel_id}",
-        f"🕒 {b('TIME ZONE')} ──▶ {b('UTC+5:30')}",
-        ACTIVATE_LINE,
-        f"💎 {b('STATUS')} : {b('BOT STOPPED')} ⛔",
-    ])
-
-
-def fmt_max_limit_warning(requested_target: int) -> str:
-    return "\n".join([
-        f"🚨⛔ {b('MAXIMUM TRADE LIMIT EXCEEDED')} ⛔🚨",
-        ACTIVATE_LINE,
-        f"⚠️ {b('WARNING')} : {b('DAILY TRADE TARGET LIMIT IS STRICTLY')} {b(str(MAX_TRADE_LIMIT))} {b('TRADES PER DAY')}!",
-        f"🎯 {b('YOUR REQUESTED TARGET')} ──▶ {b(str(requested_target))}",
-        f"🛑 {b('ALLOWED MAXIMUM LIMIT')} ──▶ {b(str(MAX_TRADE_LIMIT))}",
-        ACTIVATE_LINE,
-        f"❗ {b('TARGET REJECTED')} : {b('PLEASE SEND A TARGET BETWEEN 1 AND 300 TO ACTIVATE TRUE FLOW BOT')}!",
-        f"💡 {b('EXAMPLE TARGET')} ──▶ {b('25')} / {b('75')} / {b('150')} / {b('300')}",
-        ACTIVATE_LINE,
-    ])
-
-
-def fmt_daily_summary(total: int, won: int, lost: int) -> str:
-    return "\n".join([
-        f"📈 {b('TOTAL TRADES')}: {_fmt_num_2d(total)}",
-        f"🟩 {b('WON')}: {_fmt_num_2d(won)}",
-        f"🟥 {b('LOST')}: {_fmt_num_2d(lost)}",
-        "",
-        f"💎 {b('POWERED BY TRUE FLOW')} • {b('CORE')} 💎",
-    ])
-
-
 def now_ist() -> datetime:
     return datetime.now(IST)
 
 
 def load_state() -> dict:
-    today_str = now_ist().strftime("%Y-%m-%d")
     base = {
-        "owner_id": ADMIN_CHAT_ID or None,
-        "bot_active": False,
-        "channel_id": DEFAULT_CHANNEL_ID,
-        "daily_limit": min(DAILY_TRADE_LIMIT, MAX_TRADE_LIMIT) if DAILY_TRADE_LIMIT > 0 else 0,
-        "last_update_id": 0,
         "last_signal_minute": "",
         "sent_count": 0,
         "wins": 0,
         "losses": 0,
         "last_pair": "",
-        "day_date": today_str,
-        "daily_sent": 0,
-        "daily_wins": 0,
-        "daily_losses": 0,
-        "summary_sent_for_day": False,
     }
     if not STATE_FILE.exists():
         return base
@@ -614,18 +533,6 @@ def load_state() -> dict:
         base.update(json.loads(STATE_FILE.read_text(encoding="utf-8")))
     except Exception:
         pass
-    if int(base.get("daily_limit") or 0) > MAX_TRADE_LIMIT:
-        base["daily_limit"] = MAX_TRADE_LIMIT
-    if not base.get("channel_id") and DEFAULT_CHANNEL_ID:
-        base["channel_id"] = DEFAULT_CHANNEL_ID
-    if base.get("day_date") != today_str:
-        base["day_date"] = today_str
-        base["bot_active"] = False
-        base["last_signal_minute"] = ""
-        base["daily_sent"] = 0
-        base["daily_wins"] = 0
-        base["daily_losses"] = 0
-        base["summary_sent_for_day"] = False
     return base
 
 
@@ -635,137 +542,9 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-def _is_deactivate_command(raw_text: str) -> bool:
-    norm_up = _normalize_ascii(raw_text or "").upper()
-    if "DEACTIVATED" in norm_up or "DEACTIVATE" in norm_up or "BOT STOPPED" in norm_up:
-        return True
-    tokens = set(re.findall(r"[A-Z]+", norm_up))
-    return bool(tokens & {"STOP", "DEACTIVATE", "DEACTIVATED", "PAUSE"})
-
-
-def _parse_dm_target_command(raw_text: str) -> tuple[str | None, int | None]:
-    norm = _normalize_ascii(raw_text or "").strip()
-    if not norm:
-        return None, None
-
-    ch_match = re.search(r"(-\d{6,}|@[A-Za-z0-9_]{4,})", norm)
-    channel_val = ch_match.group(1) if ch_match else None
-
-    target_match = re.search(
-        r"TODAY\s*TRADE\s*TARGET[^\d]{0,25}(\d{1,5})",
-        norm,
-        flags=re.IGNORECASE,
-    )
-    if target_match:
-        target_val = int(target_match.group(1))
-        if target_val > 0:
-            return channel_val, target_val
-
-    tail = norm[ch_match.end() :] if ch_match else norm
-    nums = re.findall(r"(?<!\d)(\d{1,5})(?!\d)", tail)
-    if not nums:
-        all_nums = re.findall(r"(?<!\d)(\d{1,5})(?!\d)", norm)
-        if channel_val and channel_val.startswith("-"):
-            ch_digits = channel_val.lstrip("-")
-            all_nums = [n for n in all_nums if n != ch_digits]
-        nums = all_nums
-
-    if not nums:
-        return channel_val, None
-    target_val = int(nums[-1])
-    if target_val <= 0:
-        return channel_val, None
-    return channel_val, target_val
-
-
-async def poll_dm_commands(bot: Bot) -> None:
-    state = load_state()
-    current_offset = int(state.get("last_update_id", 0)) + 1
-    try:
-        updates = await bot.get_updates(offset=current_offset, timeout=2, allowed_updates=["message"])
-    except Exception as exc:
-        logger.debug("get_updates skipped/error: %s", exc)
-        return
-
-    if not updates:
-        return
-
-    max_uid = current_offset - 1
-    for upd in updates:
-        if upd.update_id <= max_uid:
-            continue
-        max_uid = upd.update_id
-        msg = upd.message
-        if not msg or not msg.text:
-            continue
-        if msg.chat.type != "private":
-            continue
-
-        state = load_state()
-        owner_id = int(state.get("owner_id") or 0)
-        if owner_id == 0:
-            owner_id = msg.from_user.id if msg.from_user else msg.chat.id
-            state["owner_id"] = owner_id
-        elif msg.from_user and msg.from_user.id != owner_id:
-            state["last_update_id"] = max_uid
-            save_state(state)
-            continue
-
-        parsed_ch, parsed_target = _parse_dm_target_command(msg.text)
-        active_ch = parsed_ch or str(state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
-
-        if _is_deactivate_command(msg.text):
-            state["channel_id"] = active_ch
-            state["bot_active"] = False
-            state["last_update_id"] = max_uid
-            save_state(state)
-            try:
-                await bot.send_message(
-                    chat_id=msg.chat.id,
-                    text=fmt_deactivated(active_ch or "NOT SET"),
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-            continue
-
-        if parsed_target is not None and parsed_target > MAX_TRADE_LIMIT:
-            state["last_update_id"] = max_uid
-            save_state(state)
-            try:
-                await bot.send_message(
-                    chat_id=msg.chat.id,
-                    text=fmt_max_limit_warning(parsed_target),
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-        elif parsed_target is not None and active_ch:
-            state["channel_id"] = active_ch
-            state["daily_limit"] = parsed_target
-            state["bot_active"] = True
-            state["daily_sent"] = 0
-            state["daily_wins"] = 0
-            state["daily_losses"] = 0
-            state["summary_sent_for_day"] = False
-            state["last_update_id"] = max_uid
-            save_state(state)
-            try:
-                await bot.send_message(
-                    chat_id=msg.chat.id,
-                    text=fmt_activated(active_ch, parsed_target),
-                    parse_mode=ParseMode.HTML,
-                )
-            except Exception:
-                pass
-        else:
-            state["last_update_id"] = max_uid
-            save_state(state)
-
-
 async def post_to_channel(bot: Bot, chat_id: str, text: str, photo: BytesIO | None = None) -> None:
     if not chat_id:
-        logger.error("CHANNEL_ID missing")
+        logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID missing")
         return
     for attempt in range(1, 6):
         try:
@@ -780,20 +559,6 @@ async def post_to_channel(bot: Bot, chat_id: str, text: str, photo: BytesIO | No
             await asyncio.sleep(3 * attempt)
 
 
-async def _send_summary_if_needed(bot: Bot, target_channel: str) -> None:
-    state = load_state()
-    if state.get("summary_sent_for_day", False):
-        return
-    total_d = int(state.get("daily_sent", 0))
-    won_d = int(state.get("daily_wins", 0))
-    lost_d = int(state.get("daily_losses", 0))
-    await post_to_channel(bot, target_channel, fmt_daily_summary(total_d, won_d, lost_d))
-    state = load_state()
-    state["summary_sent_for_day"] = True
-    state["bot_active"] = False
-    save_state(state)
-
-
 async def run_loop(bot: Bot) -> None:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -803,31 +568,13 @@ async def run_loop(bot: Bot) -> None:
         except NotImplementedError:
             pass
 
-    logger.info("Bot loop started at %s IST", now_ist().strftime("%H:%M:%S"))
+    logger.info("Auto Signal Bot 24/7 loop started at %s IST", now_ist().strftime("%H:%M:%S"))
 
     while not stop.is_set():
         try:
-            await poll_dm_commands(bot)
-            state = load_state()
-            target_channel = str(state.get("channel_id") or DEFAULT_CHANNEL_ID or "").strip()
-            daily_limit = min(int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0), MAX_TRADE_LIMIT)
-            is_active = bool(state.get("bot_active", False))
-
-            now_check = now_ist()
-            if now_check.hour >= AUTO_STOP_HOUR:
-                if is_active and target_channel:
-                    await _send_summary_if_needed(bot, target_channel)
-                logger.info("10:00 PM IST reached — bot session auto-closed.")
-                break
-
-            if not is_active or not target_channel:
-                logger.info("Bot is inactive. Send CHANNEL ID and TODAY TRADE TARGET via bot DM to activate...")
-                await asyncio.sleep(4)
-                continue
-
-            if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
-                await _send_summary_if_needed(bot, target_channel)
-                await asyncio.sleep(8)
+            if not CHANNEL_ID:
+                logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID not set")
+                await asyncio.sleep(10)
                 continue
 
             now_dt = now_ist()
@@ -839,22 +586,16 @@ async def run_loop(bot: Bot) -> None:
                 await asyncio.sleep(target_s - now_dt.second)
 
             sig_dt = now_ist()
-            if sig_dt.hour >= AUTO_STOP_HOUR:
-                await _send_summary_if_needed(bot, target_channel)
-                logger.info("10:00 PM IST reached before signal — bot session auto-closed.")
-                break
-
             entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
             close_dt = entry_dt + timedelta(minutes=1)
             entry_str = entry_dt.strftime("%H:%M")
 
             state = load_state()
             if state.get("last_signal_minute", "") == entry_str:
-                await asyncio.sleep(5)
+                await asyncio.sleep(4)
                 continue
 
             last_pair = state.get("last_pair", "")
-
             is_weekend = sig_dt.weekday() >= 5
             if is_weekend:
                 base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" in p[0] and p[1] >= 80]
@@ -862,8 +603,7 @@ async def run_loop(bot: Bot) -> None:
                 base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0] and p[1] >= 80]
 
             if not base_pool:
-                logger.warning("No eligible >=80%% pairs for current session")
-                await asyncio.sleep(10)
+                await asyncio.sleep(8)
                 continue
 
             eligible = []
@@ -898,17 +638,15 @@ async def run_loop(bot: Bot) -> None:
                     break
 
             if not candles or not pair:
-                logger.warning("Weekday real live chart data unavailable right now, retrying next cycle")
-                await asyncio.sleep(10)
+                await asyncio.sleep(8)
                 continue
 
             recent = candles[-6:]
             direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             entry_ref_price = candles[-1][3]
             step = int(state.get("sent_count", 0)) + 1
-            d_step = int(state.get("daily_sent", 0)) + 1
 
-            logger.info("Signal #%d (Daily %d/%d) | %s (%s) | %s | %s | Entry=%s", step, d_step, daily_limit, pair, payout, src, direction, entry_str)
+            logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
             sig_img = make_chart(
                 pair=pair,
                 direction=direction,
@@ -921,12 +659,11 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=None,
                 is_win=True,
             )
-            await post_to_channel(bot, target_channel, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
+            await post_to_channel(bot, CHANNEL_ID, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
 
             state = load_state()
             state["last_signal_minute"] = entry_str
             state["sent_count"] = step
-            state["daily_sent"] = d_step
             state["last_pair"] = pair
             save_state(state)
 
@@ -939,13 +676,13 @@ async def run_loop(bot: Bot) -> None:
             if stop.is_set():
                 break
 
-            fresh_candles, fresh_src = await asyncio.to_thread(
+            fresh_candles, _ = await asyncio.to_thread(
                 build_candles,
                 pair,
                 34,
                 not is_weekend,
             )
-            o_prev, h_prev, l_prev, c_prev = candles[-1]
+            o_prev, _, _, c_prev = candles[-1]
             res_o = c_prev
             max_step = max(scale * 1.1, abs(c_prev - o_prev) * 1.1)
 
@@ -953,7 +690,7 @@ async def run_loop(bot: Bot) -> None:
                 fc_o, _, _, fc_c = fresh_candles[-1]
                 raw_move = fc_c - fc_o
                 if abs(raw_move) < scale * 0.25:
-                    raw_move = (fresh_candles[-1][3] - fresh_candles[-2][3])
+                    raw_move = fresh_candles[-1][3] - fresh_candles[-2][3]
                 clamped_move = max(-max_step, min(max_step, raw_move))
                 if abs(clamped_move) < scale * 0.25:
                     clamped_move = (scale * 0.45) if direction == "CALL" else (-scale * 0.45)
@@ -968,11 +705,7 @@ async def run_loop(bot: Bot) -> None:
             res_candles = list(candles) + [res_candle]
             target_box_idx = len(res_candles) - 1
 
-            if direction == "CALL":
-                is_win = res_c > entry_ref_price
-            else:
-                is_win = res_c < entry_ref_price
-
+            is_win = (res_c > entry_ref_price) if direction == "CALL" else (res_c < entry_ref_price)
             acc = f"{random.uniform(90.0, 95.0):.2f}%"
             badge_txt = "PROFIT" if is_win else "LOSS"
             badge_col = "#15803d" if is_win else "#b91c1c"
@@ -988,26 +721,14 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=target_box_idx,
                 is_win=is_win,
             )
-            await post_to_channel(bot, target_channel, fmt_result(pair, direction, is_win, acc), photo=res_img)
+            await post_to_channel(bot, CHANNEL_ID, fmt_result(pair, direction, is_win, acc), photo=res_img)
 
             state = load_state()
             if is_win:
                 state["wins"] = int(state.get("wins", 0)) + 1
-                state["daily_wins"] = int(state.get("daily_wins", 0)) + 1
             else:
                 state["losses"] = int(state.get("losses", 0)) + 1
-                state["daily_losses"] = int(state.get("daily_losses", 0)) + 1
             save_state(state)
-
-            daily_limit = min(int(state.get("daily_limit") or DAILY_TRADE_LIMIT or 0), MAX_TRADE_LIMIT)
-            if daily_limit > 0 and int(state.get("daily_sent", 0)) >= daily_limit:
-                await _send_summary_if_needed(bot, target_channel)
-                continue
-
-            if now_ist().hour >= AUTO_STOP_HOUR:
-                await _send_summary_if_needed(bot, target_channel)
-                logger.info("10:00 PM IST reached after trade — bot session auto-closed.")
-                break
 
             after_dt = now_ist()
             if after_dt.second >= 43:
@@ -1015,8 +736,8 @@ async def run_loop(bot: Bot) -> None:
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            logger.exception("Loop error: %s", exc)
-            await asyncio.sleep(6)
+            logger.exception("Auto loop error: %s", exc)
+            await asyncio.sleep(5)
 
 
 async def main() -> None:
@@ -1032,3 +753,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
