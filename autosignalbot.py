@@ -609,7 +609,7 @@ async def run_loop(bot: Bot) -> None:
             state = load_state()
             if state.get("last_signal_minute", "") == entry_str:
                 await asyncio.sleep(4)
-                            continue
+                continue
 
             last_pair = state.get("last_pair", "")
             is_weekend = sig_dt.weekday() >= 5
