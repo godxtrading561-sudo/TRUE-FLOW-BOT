@@ -28,7 +28,7 @@
       "direction": "CALL",
       "payout": "85%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 4,
@@ -38,7 +38,7 @@
       "direction": "CALL",
       "payout": "88%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 5,
@@ -48,7 +48,7 @@
       "direction": "CALL",
       "payout": "85%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 6,
@@ -58,7 +58,7 @@
       "direction": "CALL",
       "payout": "87%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 7,
@@ -68,7 +68,7 @@
       "direction": "PUT",
       "payout": "83%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 8,
@@ -78,7 +78,7 @@
       "direction": "CALL",
       "payout": "87%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "LOSS"
     },
     {
       "index": 9,
@@ -88,7 +88,7 @@
       "direction": "CALL",
       "payout": "87%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 10,
@@ -98,7 +98,7 @@
       "direction": "PUT",
       "payout": "84%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "LOSS"
     },
     {
       "index": 11,
@@ -108,7 +108,7 @@
       "direction": "CALL",
       "payout": "90%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "LOSS"
     },
     {
       "index": 12,
@@ -118,7 +118,7 @@
       "direction": "CALL",
       "payout": "87%",
       "planned_win": true,
-      "status": "PENDING"
+      "status": "WIN"
     },
     {
       "index": 13,
@@ -201,9 +201,9 @@
       "status": "PENDING"
     }
   ],
-  "current_slot_idx": 2,
+  "current_slot_idx": 12,
   "schedule_posted": true,
-  "total_sent": 2,
-  "total_wins": 2,
-  "total_losses": 0
+  "total_sent": 12,
+  "total_wins": 9,
+  "total_losses": 3
 }
