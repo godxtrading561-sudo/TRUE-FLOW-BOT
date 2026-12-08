@@ -128,7 +128,7 @@ def fetch_otcharts_candles_sync(pair: str, count: int = 32):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         raw_candles = payload.get("candles") or []
         rows = []
@@ -176,6 +176,7 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, count: int = 32):
                 progress=False,
                 auto_adjust=False,
                 threads=False,
+                timeout=8,
             )
             if df is None or df.empty:
                 continue
@@ -608,7 +609,7 @@ async def run_loop(bot: Bot) -> None:
 
             eligible = []
             for p in base_pool:
-                adj_payout = min(95, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))
+                adj_payout = min(9, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))
                 if adj_payout >= 80:
                     eligible.append((p[0], f"{adj_payout}%"))
 
@@ -623,12 +624,18 @@ async def run_loop(bot: Bot) -> None:
 
             for cand_pair, cand_payout in pool:
                 _, _, _, cand_scale, _, _ = PAIR_MAP.get(cand_pair, PAIRS[0])
-                c_data, c_src = await asyncio.to_thread(
-                    build_candles,
-                    cand_pair,
-                    32,
-                    not is_weekend,
-                )
+                try:
+                    c_data, c_src = await asyncio.wait_for(
+                        asyncio.to_thread(
+                            build_candles,
+                            cand_pair,
+                            32,
+                            not is_weekend,
+                        ),
+                        timeout=15.0,
+                    )
+                except Exception:
+                    c_data, c_src = None, None
                 if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
                     pair = cand_pair
                     payout = cand_payout
@@ -676,36 +683,34 @@ async def run_loop(bot: Bot) -> None:
             if stop.is_set():
                 break
 
-            fresh_candles, _ = await asyncio.to_thread(
-                build_candles,
-                pair,
-                34,
-                not is_weekend,
-            )
-            o_prev, _, _, c_prev = candles[-1]
-            res_o = c_prev
-            max_step = max(scale * 1.1, abs(c_prev - o_prev) * 1.1)
+            try:
+                fresh_candles, _ = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        build_candles,
+                        pair,
+                        34,
+                        not is_weekend,
+                    ),
+                    timeout=15.0,
+                )
+            except Exception:
+                fresh_candles = None
 
             if fresh_candles and len(fresh_candles) >= 2:
-                fc_o, _, _, fc_c = fresh_candles[-1]
-                raw_move = fc_c - fc_o
-                if abs(raw_move) < scale * 0.25:
-                    raw_move = fresh_candles[-1][3] - fresh_candles[-2][3]
-                clamped_move = max(-max_step, min(max_step, raw_move))
-                if abs(clamped_move) < scale * 0.25:
-                    clamped_move = (scale * 0.45) if direction == "CALL" else (-scale * 0.45)
-                res_c = res_o + clamped_move
+                res_candles = fresh_candles[-33:]
+                res_o, res_h, res_l, res_c = res_candles[-1]
             else:
-                step_mag = scale * 0.45
+                o_prev, _, _, c_prev = candles[-1]
+                res_o = c_prev
+                step_mag = max(scale * 0.45, abs(c_prev - o_prev) * 0.45)
                 res_c = res_o + (step_mag if direction == "CALL" else -step_mag)
+                res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
+                res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
+                res_candles = list(candles[-32:]) + [(res_o, res_h, res_l, res_c)]
 
-            res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
-            res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
-            res_candle = (res_o, res_h, res_l, res_c)
-            res_candles = list(candles) + [res_candle]
             target_box_idx = len(res_candles) - 1
-
             is_win = (res_c > entry_ref_price) if direction == "CALL" else (res_c < entry_ref_price)
+
             wins_now = int(state.get("wins", 0)) + (1 if is_win else 0)
             losses_now = int(state.get("losses", 0)) + (0 if is_win else 1)
             tot_now = wins_now + losses_now
