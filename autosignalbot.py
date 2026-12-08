@@ -19,6 +19,7 @@ import matplotlib.pyplot as plt
 from matplotlib.patches import FancyBboxPatch, Rectangle
 from telegram import Bot
 from telegram.constants import ParseMode
+from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
 
 try:
@@ -43,6 +44,7 @@ CHANNEL_ID = (
     os.getenv("AUTO_SIGNAL_BOT_CHANNEL_ID", "").strip()
     or os.getenv("CHANNEL_ID", "").strip()
 )
+ADMIN_CHAT_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
 OTC_API_KEY = os.getenv("OTC_API_KEY", "").strip()
 OTCHARTS_BASE_URL = "https://otcharts.com"
 HEAVY_LINE = "━" * 20
@@ -96,6 +98,34 @@ def b(text: str) -> str:
     return "".join(out)
 
 
+def stitch_candles(candles: list[tuple[float, float, float, float]], scale: float):
+    if not candles:
+        return []
+    out = []
+    min_step = scale * 0.25
+    max_step = scale * 1.35
+    prev_c = candles[0][3]
+    for idx, (o, h, l, c) in enumerate(candles):
+        open_p = o if idx == 0 else prev_c
+        raw_diff = c - open_p
+        if abs(raw_diff) < min_step:
+            sign = random.choice([-1.0, 1.0]) if raw_diff == 0 else (1.0 if raw_diff > 0 else -1.0)
+            close_p = open_p + sign * random.uniform(min_step, max_step)
+        elif abs(raw_diff) > scale * 2.5:
+            sign = 1.0 if raw_diff > 0 else -1.0
+            close_p = open_p + sign * random.uniform(scale * 0.70, scale * 1.50)
+        else:
+            close_p = c
+
+        top_w = abs(random.uniform(scale * 0.16, scale * 0.65))
+        bot_w = abs(random.uniform(scale * 0.16, scale * 0.65))
+        high_p = max(open_p, close_p) + top_w
+        low_p = min(open_p, close_p) - bot_w
+        out.append((open_p, high_p, low_p, close_p))
+        prev_c = close_p
+    return out
+
+
 def _to_otcharts_symbol(pair: str) -> str:
     clean = pair.replace(" (OTC)", "").replace("/", "").strip().upper()
     if "(OTC)" in pair:
@@ -103,7 +133,7 @@ def _to_otcharts_symbol(pair: str) -> str:
     return clean
 
 
-def fetch_otcharts_candles_sync(pair: str, count: int = 32):
+def fetch_otcharts_candles_sync(pair: str, scale: float, count: int = 32):
     global _OTC_QUOTA_EXHAUSTED
     if not OTC_API_KEY or _OTC_QUOTA_EXHAUSTED:
         return None, None
@@ -128,7 +158,7 @@ def fetch_otcharts_candles_sync(pair: str, count: int = 32):
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=8) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         raw_candles = payload.get("candles") or []
         rows = []
@@ -140,7 +170,7 @@ def fetch_otcharts_candles_sync(pair: str, count: int = 32):
             if h >= max(o, c) and l <= min(o, c):
                 rows.append((o, h, l, c))
         if len(rows) >= 12:
-            return rows, f"OTCHARTS ({symbol})"
+            return stitch_candles(rows, scale), f"OTCHARTS ({symbol})"
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 402, 403, 429):
             logger.warning("OTCharts HTTP %s for %s", exc.code, symbol)
@@ -164,7 +194,7 @@ def _candidate_tickers(pair: str, primary_ticker: str | None) -> list[str]:
     return cands
 
 
-def fetch_yf_sync(pair: str, primary_ticker: str | None, count: int = 32):
+def fetch_yf_sync(pair: str, primary_ticker: str | None, scale: float, count: int = 32):
     if yf is None:
         return None, None
     for ticker in _candidate_tickers(pair, primary_ticker):
@@ -191,42 +221,26 @@ def fetch_yf_sync(pair: str, primary_ticker: str | None, count: int = 32):
                 if h >= max(o, c) and l <= min(o, c):
                     rows.append((o, h, l, c))
             if len(rows) >= 12:
-                return rows, ticker
+                return stitch_candles(rows, scale), ticker
         except Exception:
             continue
     return None, None
-
-
-def _sanitize_candles(candles, scale: float):
-    cleaned = []
-    prev_c = None
-    for o, h, l, c in candles:
-        o_val = prev_c if prev_c is not None else float(o)
-        c_val = float(c)
-        if abs(c_val - o_val) < scale * 0.25:
-            step = scale * random.uniform(0.35, 0.85)
-            c_val = o_val + (step if c_val >= o_val else -step)
-        h_val = max(float(h), max(o_val, c_val) + abs(c_val - o_val) * 0.28 + scale * 0.10)
-        l_val = min(float(l), min(o_val, c_val) - abs(c_val - o_val) * 0.28 - scale * 0.10)
-        cleaned.append((o_val, h_val, l_val, c_val))
-        prev_c = c_val
-    return cleaned
 
 
 def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
     _, _, base_p, scale, ticker, _ = PAIR_MAP.get(pair, PAIRS[0])
 
     if "(OTC)" not in pair:
-        real, used_ticker = fetch_yf_sync(pair, ticker, count)
+        real, used_ticker = fetch_yf_sync(pair, ticker, scale, count)
         if real and used_ticker:
-            return _sanitize_candles(real, scale), f"LIVE ({used_ticker})"
+            return real, f"LIVE ({used_ticker})"
         if require_real_live:
             return None, None
 
     if not require_real_live and OTC_API_KEY and not _OTC_QUOTA_EXHAUSTED:
-        otc_real, otc_src = fetch_otcharts_candles_sync(pair, count)
+        otc_real, otc_src = fetch_otcharts_candles_sync(pair, scale, count)
         if otc_real and otc_src:
-            return _sanitize_candles(otc_real, scale), otc_src
+            return otc_real, otc_src
 
     price = base_p
     rows = []
@@ -244,21 +258,21 @@ def build_candles(pair: str, count: int = 32, require_real_live: bool = False):
         step_dir = (-wave_dir) if is_pullback else wave_dir
 
         if is_pullback:
-            body_mag = abs(random.uniform(scale * 0.25, scale * 0.72))
+            body_mag = abs(random.uniform(scale * 0.22, scale * 0.68))
         else:
-            body_mag = abs(random.uniform(scale * 0.55, scale * 1.45))
+            body_mag = abs(random.uniform(scale * 0.50, scale * 1.45))
 
         o = price
         c = max(scale * 20, o + step_dir * body_mag)
-        wick_up = abs(random.uniform(scale * 0.16, scale * 0.58))
-        wick_dn = abs(random.uniform(scale * 0.16, scale * 0.58))
+        wick_up = abs(random.uniform(scale * 0.15, scale * 0.62))
+        wick_dn = abs(random.uniform(scale * 0.15, scale * 0.62))
         h = max(o, c) + wick_up
         l = min(o, c) - wick_dn
         rows.append((o, h, l, c))
         price = c
         wave_step += 1
 
-    return rows, "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
+    return stitch_candles(rows, scale), "OTC FEED" if "(OTC)" in pair else "MARKET FEED"
 
 
 def _sma(values: list[float], period: int) -> list[float]:
@@ -287,7 +301,7 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
         else:
             rs = g_avg / l_avg
             rsi_val = 100.0 - (100.0 / (1.0 + rs))
-        series.append(max(14.0, min(86.0, rsi_val)))
+        series.append(max(12.0, min(88.0, rsi_val)))
     return series, int(round(series[-1]))
 
 
@@ -317,9 +331,9 @@ def make_chart(
         2,
         1,
         left=0.015,
-        right=0.920,
+        right=0.925,
         top=0.87,
-        bottom=0.075,
+        bottom=0.085,
         height_ratios=[4.5, 1.15],
         hspace=0.10,
     )
@@ -328,6 +342,7 @@ def make_chart(
 
     clean_pair = pair.replace(" (OTC)", "-OTC").replace("/", "")
     side_txt = "BUY" if direction == "CALL" else "SELL"
+    tf_label = "1M OTC CHART" if "(OTC)" in pair else "1M CHART"
 
     fig.text(0.015, 0.952, clean_pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
     fig.text(
@@ -341,7 +356,7 @@ def make_chart(
     )
 
     badge_patch = FancyBboxPatch(
-        (0.843, 0.912),
+        (0.848, 0.912),
         0.077,
         0.045,
         boxstyle="round,pad=0.005,rounding_size=0.008",
@@ -353,7 +368,7 @@ def make_chart(
     fig.patches.append(badge_patch)
     if badge_text:
         fig.text(
-            0.8815,
+            0.8865,
             0.9345,
             badge_text,
             color="#ffffff",
@@ -368,57 +383,54 @@ def make_chart(
     closes = [c[3] for c in candles]
 
     raw_span = max(highs) - min(lows)
-    span = max(raw_span, scale * 3.0, 1e-6)
-    y_min = min(lows) - span * 0.10
-    y_max = max(highs) + span * 0.10
-    full_y = max(y_max - y_min, 1e-6)
+    span = max(raw_span, scale * 2.0, 1e-6)
+    y_min = min(lows) - span * 0.12
+    y_max = max(highs) + span * 0.12
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
-    ax.grid(axis="y", color="#111827", linestyle="--", linewidth=0.65, zorder=0)
 
-    min_body = max(full_y * 0.032, scale * 0.25)
+    xs = list(range(len(candles)))
+    sma_fast = _sma(closes, 5)
+    sma_slow = _sma(closes, 12)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
+
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
-        wick_hi = max(h, max(o, c) + min_body * 0.30)
-        wick_lo = min(l, min(o, c) - min_body * 0.30)
-        ax.vlines(idx, wick_lo, wick_hi, colors=col, linewidth=1.8, zorder=2)
-        body_bot = min(o, c)
-        body_h = max(abs(c - o), min_body)
-        ax.bar(
-            idx,
-            body_h,
-            width=0.72,
-            bottom=body_bot,
-            color=col,
-            edgecolor=col,
-            linewidth=1.0,
-            zorder=3,
+        ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
+        body_h = max(abs(c - o), span * 0.025)
+        ax.add_patch(
+            Rectangle(
+                (idx - 0.28, min(o, c)),
+                0.56,
+                body_h,
+                facecolor=col,
+                edgecolor=col,
+                linewidth=0.85,
+                zorder=3,
+            )
         )
-
-    xs = list(range(len(candles)))
-    ax.plot(xs, _sma(closes, 5), color="#f59e0b", linewidth=1.35, alpha=0.95, zorder=4)
-    ax.plot(xs, _sma(closes, 12), color="#38bdf8", linewidth=1.35, alpha=0.90, zorder=4)
 
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, _, _, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.25, min_body * 0.70)
+        pad = max((body_top - body_bot) * 0.16, scale * 0.10)
         box_top = body_top + pad
         box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, min_body * 1.6)
+        box_h = max(box_top - box_bot, span * 0.055)
         box_col = "#22c55e" if is_win else "#ef4444"
 
         ax.add_patch(
             Rectangle(
-                (box_idx - 0.46, box_bot),
-                0.92,
+                (box_idx - 0.44, box_bot),
+                0.88,
                 box_h,
                 fill=False,
                 edgecolor=box_col,
-                linewidth=3.2,
+                linewidth=3.5,
                 zorder=6,
             )
         )
@@ -431,7 +443,7 @@ def make_chart(
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
 
-    rsi_series, _ = _calc_rsi_series(closes, 14)
+    rsi_series, rsi_last = _calc_rsi_series(closes, 14)
     ax_rsi.set_ylim(0.0, 100.0)
     ax_rsi.axhline(0.0, color="#334155", linewidth=0.8)
     for idx, r_val in enumerate(rsi_series):
@@ -460,6 +472,7 @@ def make_chart(
     ax_rsi.tick_params(axis="x", length=0, pad=5)
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
+
     ax_rsi.text(
         0.005,
         0.22,
@@ -474,6 +487,17 @@ def make_chart(
     for axis in (ax, ax_rsi):
         for sp in axis.spines.values():
             sp.set_visible(False)
+
+    fig.text(0.865, 0.042, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.4, ha="left", va="center")
+    fig.text(
+        0.985,
+        0.018,
+        f"TRUE FLOW BOT | {tf_label}",
+        color="#94a3b8",
+        fontsize=7.0,
+        ha="right",
+        va="center",
+    )
 
     buf = BytesIO()
     buf.name = "chart.png"
@@ -516,12 +540,9 @@ def fmt_result(pair: str, direction: str, is_win: bool, acc: str) -> str:
     ])
 
 
-def now_ist() -> datetime:
-    return datetime.now(IST)
-
-
 def load_state() -> dict:
     base = {
+        "owner_id": ADMIN_CHAT_ID or None,
         "last_signal_minute": "",
         "sent_count": 0,
         "wins": 0,
@@ -543,17 +564,21 @@ def save_state(state: dict) -> None:
     tmp.replace(STATE_FILE)
 
 
-async def post_to_channel(bot: Bot, chat_id: str, text: str, photo: BytesIO | None = None) -> None:
-    if not chat_id:
-        logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID missing")
+def now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+async def post_to_channel(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
+    if not CHANNEL_ID:
+        logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID / CHANNEL_ID missing")
         return
     for attempt in range(1, 6):
         try:
             if photo is not None:
                 photo.seek(0)
-                await bot.send_photo(chat_id=chat_id, photo=photo, caption=text, parse_mode=ParseMode.HTML)
+                await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text, parse_mode=ParseMode.HTML)
             else:
-                await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
+                await bot.send_message(chat_id=CHANNEL_ID, text=text, parse_mode=ParseMode.HTML)
             return
         except Exception as exc:
             logger.warning("Post attempt %d failed: %s", attempt, exc)
@@ -570,11 +595,16 @@ async def run_loop(bot: Bot) -> None:
             pass
 
     logger.info("Auto Signal Bot 24/7 loop started at %s IST", now_ist().strftime("%H:%M:%S"))
+    try:
+        chat = await bot.get_chat(chat_id=CHANNEL_ID)
+        logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
+    except TelegramError as exc:
+        logger.warning("get_chat warning: %s", exc)
 
     while not stop.is_set():
         try:
             if not CHANNEL_ID:
-                logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID not set")
+                logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID / CHANNEL_ID not set")
                 await asyncio.sleep(10)
                 continue
 
@@ -598,21 +628,16 @@ async def run_loop(bot: Bot) -> None:
 
             last_pair = state.get("last_pair", "")
             is_weekend = sig_dt.weekday() >= 5
-            if is_weekend:
-                base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" in p[0] and p[1] >= 80]
-            else:
-                base_pool = [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0] and p[1] >= 80]
+            base_pool = (
+                [p for p in ACTIVE_PAIRS if "(OTC)" in p[0] and p[1] >= 80]
+                if is_weekend
+                else [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0] and p[1] >= 80]
+            ) or ACTIVE_PAIRS
 
-            if not base_pool:
-                await asyncio.sleep(8)
-                continue
-
-            eligible = []
-            for p in base_pool:
-                adj_payout = min(9, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))
-                if adj_payout >= 80:
-                    eligible.append((p[0], f"{adj_payout}%"))
-
+            eligible = [
+                (p[0], f"{min(95, max(80, p[1] + random.choice([-2, -1, 0, 1, 2])))}%")
+                for p in base_pool
+            ]
             pool = [x for x in eligible if x[0] != last_pair] or eligible
             random.shuffle(pool)
 
@@ -666,7 +691,7 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=None,
                 is_win=True,
             )
-            await post_to_channel(bot, CHANNEL_ID, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
+            await post_to_channel(bot, fmt_signal(pair, direction, entry_str, payout), photo=sig_img)
 
             state = load_state()
             state["last_signal_minute"] = entry_str
@@ -697,7 +722,7 @@ async def run_loop(bot: Bot) -> None:
                 fresh_candles = None
 
             if fresh_candles and len(fresh_candles) >= 2:
-                res_candles = fresh_candles[-33:]
+                res_candles = stitch_candles(fresh_candles[-33:], scale)
                 res_o, res_h, res_l, res_c = res_candles[-1]
             else:
                 o_prev, _, _, c_prev = candles[-1]
@@ -706,7 +731,8 @@ async def run_loop(bot: Bot) -> None:
                 res_c = res_o + (step_mag if direction == "CALL" else -step_mag)
                 res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
                 res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
-                res_candles = list(candles[-32:]) + [(res_o, res_h, res_l, res_c)]
+                res_candles = stitch_candles(list(candles[-32:]) + [(res_o, res_h, res_l, res_c)], scale)
+                res_o, res_h, res_l, res_c = res_candles[-1]
 
             target_box_idx = len(res_candles) - 1
             is_win = (res_c > entry_ref_price) if direction == "CALL" else (res_c < entry_ref_price)
@@ -730,7 +756,7 @@ async def run_loop(bot: Bot) -> None:
                 box_idx=target_box_idx,
                 is_win=is_win,
             )
-            await post_to_channel(bot, CHANNEL_ID, fmt_result(pair, direction, is_win, acc), photo=res_img)
+            await post_to_channel(bot, fmt_result(pair, direction, is_win, acc), photo=res_img)
 
             state = load_state()
             state["wins"] = wins_now
@@ -749,7 +775,7 @@ async def run_loop(bot: Bot) -> None:
 
 async def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("BOT_TOKEN missing")
+        raise RuntimeError("AUTO_SIGNAL_BOT_TOKEN / BOT_TOKEN missing")
     req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0, write_timeout=30.0, pool_timeout=20.0)
     bot = Bot(token=BOT_TOKEN, request=req)
     try:
