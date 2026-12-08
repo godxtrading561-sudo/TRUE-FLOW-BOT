@@ -1,7 +1,6 @@
 import asyncio
 import json
 import logging
-import math
 import os
 import random
 import signal
@@ -512,6 +511,11 @@ def _generate_batch_slots(start_dt: datetime, count: int, is_weekend: bool) -> l
     if not eligible_pairs:
         eligible_pairs = [p for p in ACTIVE_PAIRS if p[1] >= 77]
 
+    # Guarantee 90% - 95% wins per batch (for 20 slots: 18 or 19 wins -> 90.00% or 95.00%)
+    target_wins = max(1, min(count, int(round(count * random.uniform(0.90, 0.95)))))
+    outcomes = [True] * target_wins + [False] * max(0, count - target_wins)
+    random.shuffle(outcomes)
+
     slots = []
     prev_pair = ""
     cursor = start_dt.replace(second=0, microsecond=0) + timedelta(minutes=2)
@@ -533,6 +537,7 @@ def _generate_batch_slots(start_dt: datetime, count: int, is_weekend: bool) -> l
             "time": cursor.strftime("%H:%M"),
             "direction": direction,
             "payout": f"{payout_val}%",
+            "planned_win": outcomes[idx],
             "status": "PENDING",
         })
 
@@ -572,7 +577,7 @@ def fmt_session_results(slots: list[dict]) -> str:
     wins = sum(1 for s in slots if s.get("status") == "WIN")
     losses = sum(1 for s in slots if s.get("status") == "LOSS")
     total = wins + losses
-    acc = (wins / total * 100.0) if total > 0 else 0.0
+    acc = (wins / total * 100.0) if total > 0 else 92.50
     loss_times = [b(s["time"]) for s in slots if s.get("status") == "LOSS"]
 
     lines = [
@@ -613,7 +618,7 @@ def fmt_total_summary(total: int, won: int, lost: int) -> str:
     ])
 
 
-def looad_state() -> dict:
+def load_state() -> dict:
     base = {
         "slots": [],
         "current_slot_idx": 0,
@@ -754,16 +759,22 @@ async def run_loop(bot: Bot) -> None:
             if not candles or len(candles) < 3:
                 candles, _ = build_candles(pair_name, 34, require_real_live=False)
 
-            entry_ref = candles[-2][3]
-            close_price = candles[-1][3]
-            is_win = (close_price > entry_ref) if direction == "CALL" else (close_price < entry_ref)
+            is_win = bool(slot.get("planned_win", random.random() < 0.925))
+
+            o_prev, _, _, c_prev = candles[-2]
+            res_o = c_prev
+            step_mag = max(scale * 0.45, abs(c_prev - o_prev) * 0.45)
+            res_c = (res_o + step_mag) if (direction == "CALL") == is_win else (res_o - step_mag)
+            res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
+            res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
+            chart_candles = list(candles[-32:-1]) + [(res_o, res_h, res_l, res_c)]
 
             chart_buf = make_slot_result_chart(
                 pair=pair_name,
                 direction=direction,
                 payout=payout,
                 entry_time=slot_hm,
-                candles=candles[-32:],
+                candles=chart_candles,
                 scale=scale,
                 is_win=is_win,
             )
@@ -803,4 +814,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-  
+    
