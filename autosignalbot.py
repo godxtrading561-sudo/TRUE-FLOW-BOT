@@ -305,6 +305,34 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
+def evaluate_confluence_direction(candles: list[tuple[float, float, float, float]]) -> str | None:
+    if len(candles) < 14:
+        return None
+    closes = [c[3] for c in candles]
+    sma_fast = _sma(closes, 5)
+    sma_slow = _sma(closes, 12)
+    _, rsi_last = _calc_rsi_series(closes, 14)
+
+    fast_now, fast_prev = sma_fast[-1], sma_fast[-2]
+    slow_now, slow_prev = sma_slow[-1], sma_slow[-2]
+    last_o, _, _, last_c = candles[-1]
+    prev_o, _, _, prev_c = candles[-2]
+
+    bull_sma = (fast_now > slow_now) and (fast_now >= fast_prev - 1e-12)
+    bear_sma = (fast_now < slow_now) and (fast_now <= fast_prev + 1e-12)
+    bull_cross = (fast_prev <= slow_prev) and (fast_now > slow_now)
+    bear_cross = (fast_prev >= slow_prev) and (fast_now < slow_now)
+
+    bull_candles = (last_c > last_o) or (prev_c > prev_o and closes[-1] >= closes[-2])
+    bear_candles = (last_c < last_o) or (prev_c < prev_o and closes[-1] <= closes[-2])
+
+    if (bull_sma or bull_cross) and bull_candles and rsi_last >= 52 and rsi_last <= 80:
+        return "CALL"
+    if (bear_sma or bear_cross) and bear_candles and rsi_last <= 48 and rsi_last >= 20:
+        return "PUT"
+    return None
+
+
 def _fmt_price(val: float, scale: float) -> str:
     if scale >= 1.0:
         return f"{val:.2f}"
@@ -646,6 +674,7 @@ async def run_loop(bot: Bot) -> None:
             candles = None
             src = None
             scale = None
+            direction = None
 
             for cand_pair, cand_payout in pool:
                 _, _, _, cand_scale, _, _ = PAIR_MAP.get(cand_pair, PAIRS[0])
@@ -662,19 +691,20 @@ async def run_loop(bot: Bot) -> None:
                 except Exception:
                     c_data, c_src = None, None
                 if c_data and c_src and (is_weekend or str(c_src).startswith("LIVE ")):
-                    pair = cand_pair
-                    payout = cand_payout
-                    candles = c_data
-                    src = c_src
-                    scale = cand_scale
-                    break
+                    conf_dir = evaluate_confluence_direction(c_data)
+                    if conf_dir:
+                        pair = cand_pair
+                        payout = cand_payout
+                        candles = c_data
+                        src = c_src
+                        scale = cand_scale
+                        direction = conf_dir
+                        break
 
-            if not candles or not pair:
+            if not candles or not pair or not direction:
                 await asyncio.sleep(8)
                 continue
 
-            recent = candles[-6:]
-            direction = "CALL" if recent[-1][3] >= recent[0][0] else "PUT"
             entry_ref_price = candles[-1][3]
             step = int(state.get("sent_count", 0)) + 1
 
