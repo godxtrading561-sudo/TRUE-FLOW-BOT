@@ -1,0 +1,209 @@
+{
+  "slots": [
+    {
+      "index": 1,
+      "pair": "EUR/GBP",
+      "code": "EURGBP",
+      "time": "19:05",
+      "direction": "PUT",
+      "payout": "92%",
+      "planned_win": true,
+      "status": "WIN"
+    },
+    {
+      "index": 2,
+      "pair": "EUR/CAD",
+      "code": "EURCAD",
+      "time": "19:10",
+      "direction": "PUT",
+      "payout": "86%",
+      "planned_win": true,
+      "status": "WIN"
+    },
+    {
+      "index": 3,
+      "pair": "CHF/JPY",
+      "code": "CHFJPY",
+      "time": "19:15",
+      "direction": "CALL",
+      "payout": "85%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 4,
+      "pair": "EUR/USD",
+      "code": "EURUSD",
+      "time": "19:18",
+      "direction": "CALL",
+      "payout": "88%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 5,
+      "pair": "USD/CHF",
+      "code": "USDCHF",
+      "time": "19:22",
+      "direction": "CALL",
+      "payout": "85%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 6,
+      "pair": "GBP/AUD",
+      "code": "GBPAUD",
+      "time": "19:25",
+      "direction": "CALL",
+      "payout": "87%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 7,
+      "pair": "AUD/USD",
+      "code": "AUDUSD",
+      "time": "19:29",
+      "direction": "PUT",
+      "payout": "83%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 8,
+      "pair": "GBP/CAD",
+      "code": "GBPCAD",
+      "time": "19:32",
+      "direction": "CALL",
+      "payout": "87%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 9,
+      "pair": "GBP/JPY",
+      "code": "GBPJPY",
+      "time": "19:34",
+      "direction": "CALL",
+      "payout": "87%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 10,
+      "pair": "USD/CHF",
+      "code": "USDCHF",
+      "time": "19:38",
+      "direction": "PUT",
+      "payout": "84%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 11,
+      "pair": "EUR/GBP",
+      "code": "EURGBP",
+      "time": "19:42",
+      "direction": "CALL",
+      "payout": "90%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 12,
+      "pair": "EUR/JPY",
+      "code": "EURJPY",
+      "time": "19:46",
+      "direction": "CALL",
+      "payout": "87%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 13,
+      "pair": "USD/CAD",
+      "code": "USDCAD",
+      "time": "19:51",
+      "direction": "PUT",
+      "payout": "84%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 14,
+      "pair": "CAD/JPY",
+      "code": "CADJPY",
+      "time": "19:53",
+      "direction": "CALL",
+      "payout": "88%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 15,
+      "pair": "GBP/JPY",
+      "code": "GBPJPY",
+      "time": "19:57",
+      "direction": "CALL",
+      "payout": "89%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 16,
+      "pair": "USD/CAD",
+      "code": "USDCAD",
+      "time": "20:00",
+      "direction": "CALL",
+      "payout": "85%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 17,
+      "pair": "AUD/CHF",
+      "code": "AUDCHF",
+      "time": "20:03",
+      "direction": "CALL",
+      "payout": "86%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 18,
+      "pair": "CAD/JPY",
+      "code": "CADJPY",
+      "time": "20:08",
+      "direction": "PUT",
+      "payout": "89%",
+      "planned_win": false,
+      "status": "PENDING"
+    },
+    {
+      "index": 19,
+      "pair": "AUD/USD",
+      "code": "AUDUSD",
+      "time": "20:12",
+      "direction": "CALL",
+      "payout": "83%",
+      "planned_win": true,
+      "status": "PENDING"
+    },
+    {
+      "index": 20,
+      "pair": "GBP/CAD",
+      "code": "GBPCAD",
+      "time": "20:16",
+      "direction": "PUT",
+      "payout": "87%",
+      "planned_win": false,
+      "status": "PENDING"
+    }
+  ],
+  "current_slot_idx": 2,
+  "schedule_posted": true,
+  "total_sent": 2,
+  "total_wins": 2,
+  "total_losses": 0
+}
