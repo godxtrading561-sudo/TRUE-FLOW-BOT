@@ -22,6 +22,7 @@ jobs:
       FUTURE_BOT_TOKEN: ${{ secrets.FUTURE_BOT_TOKEN }}
       AUTO_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.AUTO_SIGNAL_BOT_CHANNEL_ID }}
       FUTURE_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.FUTURE_SIGNAL_BOT_CHANNEL_ID }}
+      CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
       OTC_API_KEY: ${{ secrets.OTC_API_KEY }}
 
     steps:
@@ -38,14 +39,8 @@ jobs:
           python -m pip install --upgrade pip
           pip install python-telegram-bot matplotlib yfinance
 
-      - name: Run Auto & Future Signal Bots 24/7
-        run: |
-          python autosignalbot.py &
-          PID1=$!
-          python futuresignalbot.py &
-          PID2=$!
-          wait -n $PID1 $PID2
-          kill $PID1 $PID2 2>/dev/null || true
+      - name: Run All Signal Bots 24/7
+        run: python all_bots.py
 
       - name: Commit updated bot states
         if: always()
@@ -57,3 +52,4 @@ jobs:
             git commit -m "chore: update 24x7 bot states [skip ci]"
             git push
           fi
+          
