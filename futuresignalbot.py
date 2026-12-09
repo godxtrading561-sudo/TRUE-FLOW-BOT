@@ -381,7 +381,7 @@ def _calc_bb_pos(closes: list[float], period: int = 20) -> float:
     return (closes[-1] - lower) / (upper - lower)
 
 
-def _evaluate_12_layer_confluence(candles: list[tuple[float, float, float, float]]) -> str | None:
+def _evaluate_high_confluence(candles: list[tuple[float, float, float, float]]) -> str | None:
     if len(candles) < 20:
         return None
 
@@ -407,45 +407,43 @@ def _evaluate_12_layer_confluence(candles: list[tuple[float, float, float, float
 
     candle_rng = max(last_h - last_l, 1e-12)
     body_ratio = abs(last_c - last_o) / candle_rng
-    if atr_val <= 1e-12 or candle_rng < atr_val * 0.35 or candle_rng > atr_val * 2.40 or body_ratio < 0.35:
+    if atr_val <= 1e-12 or candle_rng < atr_val * 0.25 or candle_rng > atr_val * 2.80 or body_ratio < 0.25:
         return None
 
     swing_high = max(x[1] for x in candles[-12:-1])
     swing_low = min(x[2] for x in candles[-12:-1])
 
-    bull_checks = [
-        sma_5[-1] > sma_12[-1],
-        sma_5[-1] >= sma_5[-2] - 1e-12,
-        ema_8[-1] > ema_21[-1],
-        closes[-1] > sma_20[-1],
-        macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.85,
-        53 <= rsi_last <= 76,
-        stoch_k >= stoch_d and 50 <= stoch_k <= 88,
-        0.45 <= bb_pos <= 0.92,
-        True,
-        last_c > last_o and body_ratio >= 0.35,
-        (prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2]),
-        last_h <= swing_high * 1.003,
-    ]
+    bull_score = sum([
+        1 if sma_5[-1] > sma_12[-1] else 0,
+        1 if sma_5[-1] >= sma_5[-2] - 1e-12 else 0,
+        1 if ema_8[-1] > ema_21[-1] else 0,
+        1 if closes[-1] > sma_20[-1] else 0,
+        1 if (macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.70) else 0,
+        1 if (51 <= rsi_last <= 78) else 0,
+        1 if (stoch_k >= stoch_d and 45 <= stoch_k <= 90) else 0,
+        1 if (0.35 <= bb_pos <= 0.95) else 0,
+        1 if last_c > last_o else 0,
+        1 if ((prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2])) else 0,
+        1 if (last_h <= swing_high * 1.005) else 0,
+    ])
 
-    bear_checks = [
-        sma_5[-1] < sma_12[-1],
-        sma_5[-1] <= sma_5[-2] + 1e-12,
-        ema_8[-1] < ema_21[-1],
-        closes[-1] < sma_20[-1],
-        macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.85,
-        24 <= rsi_last <= 47,
-        stoch_k <= stoch_d and 12 <= stoch_k <= 50,
-        0.08 <= bb_pos <= 0.55,
-        True,
-        last_c < last_o and body_ratio >= 0.35,
-        (prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2]),
-        last_l >= swing_low * 0.997,
-    ]
+    bear_score = sum([
+        1 if sma_5[-1] < sma_12[-1] else 0,
+        1 if sma_5[-1] <= sma_5[-2] + 1e-12 else 0,
+        1 if ema_8[-1] < ema_21[-1] else 0,
+        1 if closes[-1] < sma_20[-1] else 0,
+        1 if (macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.70) else 0,
+        1 if (22 <= rsi_last <= 49) else 0,
+        1 if (stoch_k <= stoch_d and 10 <= stoch_k <= 55) else 0,
+        1 if (0.05 <= bb_pos <= 0.65) else 0,
+        1 if last_c < last_o else 0,
+        1 if ((prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2])) else 0,
+        1 if (last_l >= swing_low * 0.995) else 0,
+    ])
 
-    if all(bull_checks):
+    if bull_score >= 9 and bull_score > bear_score:
         return "CALL"
-    if all(bear_checks):
+    if bear_score >= 9 and bear_score > bull_score:
         return "PUT"
     return None
 
@@ -457,7 +455,7 @@ def _pick_slot_direction(pair_name: str, is_weekend: bool) -> str:
         candles = None
 
     if candles and len(candles) >= 20:
-        conf = _evaluate_12_layer_confluence(candles)
+        conf = _evaluate_high_confluence(candles)
         if conf:
             return conf
         closes = [c[3] for c in candles]
@@ -602,7 +600,7 @@ def make_slot_result_chart(
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
-    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.4)
+    ax.set_yticklabels([_fmt_price(v, scale) foor v in y_ticks], color="#94a3b8", fontsize=7.4)
     ax.yaxis.tick_right()
     ax.tick_params(axis="y", length=0, pad=5)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
@@ -988,3 +986,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+        
