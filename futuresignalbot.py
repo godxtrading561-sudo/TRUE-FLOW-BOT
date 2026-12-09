@@ -348,102 +348,47 @@ def _calc_atr(candles: list[tuple[float, float, float, float]], period: int = 14
     return sum(win) / max(1, len(win))
 
 
-def _calc_stoch(candles: list[tuple[float, float, float, float]], period: int = 14, smooth: int = 3) -> tuple[float, float]:
-    if len(candles) < period:
-        return 50.0, 50.0
-    k_vals = []
-    for i in range(len(candles)):
-        win = candles[max(0, i - period + 1) : i + 1]
-        low_p = min(x[2] for x in win)
-        high_p = max(x[1] for x in win)
-        c_now = candles[i][3]
-        if high_p - low_p <= 1e-12:
-            k_vals.append(50.0)
-        else:
-            k_vals.append(max(0.0, min(100.0, ((c_now - low_p) / (high_p - low_p)) * 100.0)))
-    d_vals = _sma(k_vals, smooth)
-    return k_vals[-1], d_vals[-1]
-
-
-def _calc_bb_pos(closes: list[float], period: int = 20) -> float:
-    if len(closes) < 5:
-        return 0.5
-    win = closes[-period:]
-    mid = sum(win) / len(win)
-    var = sum((x - mid) ** 2 for x in win) / len(win)
-    std = math.sqrt(var)
-    if std <= 1e-12:
-        return 0.5
-    upper = mid + 2.0 * std
-    lower = mid - 2.0 * std
-    if upper - lower <= 1e-12:
-        return 0.5
-    return (closes[-1] - lower) / (upper - lower)
-
-
 def _evaluate_high_confluence(candles: list[tuple[float, float, float, float]]) -> str | None:
-    if len(candles) < 20:
+    if len(candles) < 16:
         return None
 
     closes = [c[3] for c in candles]
     sma_5 = _sma(closes, 5)
     sma_12 = _sma(closes, 12)
-    sma_20 = _sma(closes, 20)
     ema_8 = _ema(closes, 8)
     ema_21 = _ema(closes, 21)
-    macd_line = [ema_8[i] - ema_21[i] for i in range(len(closes))]
-    macd_sig = _ema(macd_line, 5)
-    macd_hist = macd_line[-1] - macd_sig[-1]
-    prev_hist = macd_line[-2] - macd_sig[-2]
-
     _, rsi_last = _calc_rsi_series(closes, 14)
-    stoch_k, stoch_d = _calc_stoch(candles, 14, 3)
-    bb_pos = _calc_bb_pos(closes, 20)
     atr_val = _calc_atr(candles, 14)
 
     last_o, last_h, last_l, last_c = candles[-1]
-    prev_o, _, _, prev_c = candles[-2]
-    prev2_o, _, _, prev2_c = candles[-3]
-
     candle_rng = max(last_h - last_l, 1e-12)
     body_ratio = abs(last_c - last_o) / candle_rng
     if atr_val <= 1e-12 or candle_rng < atr_val * 0.25 or candle_rng > atr_val * 2.80 or body_ratio < 0.25:
         return None
 
-    swing_high = max(x[1] for x in candles[-12:-1])
-    swing_low = min(x[2] for x in candles[-12:-1])
-
     bull_score = sum([
         1 if sma_5[-1] > sma_12[-1] else 0,
         1 if sma_5[-1] >= sma_5[-2] - 1e-12 else 0,
         1 if ema_8[-1] > ema_21[-1] else 0,
-        1 if closes[-1] > sma_20[-1] else 0,
-        1 if (macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.70) else 0,
-        1 if (51 <= rsi_last <= 78) else 0,
-        1 if (stoch_k >= stoch_d and 45 <= stoch_k <= 90) else 0,
-        1 if (0.35 <= bb_pos <= 0.95) else 0,
+        1 if closes[-1] > sma_12[-1] else 0,
+        1 if 50 <= rsi_last <= 80 else 0,
         1 if last_c > last_o else 0,
-        1 if ((prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2])) else 0,
-        1 if (last_h <= swing_high * 1.005) else 0,
+        1 if closes[-1] >= closes[-2] else 0,
     ])
 
     bear_score = sum([
         1 if sma_5[-1] < sma_12[-1] else 0,
         1 if sma_5[-1] <= sma_5[-2] + 1e-12 else 0,
         1 if ema_8[-1] < ema_21[-1] else 0,
-        1 if closes[-1] < sma_20[-1] else 0,
-        1 if (macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.70) else 0,
-        1 if (22 <= rsi_last <= 49) else 0,
-        1 if (stoch_k <= stoch_d and 10 <= stoch_k <= 55) else 0,
-        1 if (0.05 <= bb_pos <= 0.65) else 0,
+        1 if closes[-1] < sma_12[-1] else 0,
+        1 if 20 <= rsi_last <= 50 else 0,
         1 if last_c < last_o else 0,
-        1 if ((prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2])) else 0,
-        1 if (last_l >= swing_low * 0.995) else 0,
+        1 if closes[-1] <= closes[-2] else 0,
     ])
 
-    if bull_score >= 9 and bull_score > bear_score:
+    if bull_score >= 5 and bull_score > bear_score:
         return "CALL"
-    if bear_score >= 9 and bear_score > bull_score:
+    if bear_score >= 5 and bear_score > bull_score:
         return "PUT"
     return None
 
@@ -454,18 +399,13 @@ def _pick_slot_direction(pair_name: str, is_weekend: bool) -> str:
     except Exception:
         candles = None
 
-    if candles and len(candles) >= 20:
+    if candles and len(candles) >= 16:
         conf = _evaluate_high_confluence(candles)
         if conf:
             return conf
         closes = [c[3] for c in candles]
         sma_fast = _sma(closes, 5)
         sma_slow = _sma(closes, 12)
-        _, rsi_last = _calc_rsi_series(closes, 14)
-        if sma_fast[-1] > sma_slow[-1] and rsi_last >= 52:
-            return "CALL"
-        if sma_fast[-1] < sma_slow[-1] and rsi_last <= 48:
-            return "PUT"
         return "CALL" if sma_fast[-1] >= sma_slow[-1] else "PUT"
 
     return random.choice(["CALL", "PUT"])
@@ -600,9 +540,8 @@ def make_slot_result_chart(
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
-
     ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.4)
-    
+    ax.yaxis.tick_right()
     ax.tick_params(axis="y", length=0, pad=5)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
@@ -680,7 +619,7 @@ def _generate_batch_slots(start_dt: datetime, count: int, is_weekend: bool) -> l
         p for p in ACTIVE_PAIRS
         if p[1] >= 77 and (("(OTC)" in p[0]) if is_weekend else ("(OTC)" not in p[0]))
     ]
-    if not eligible_pairs:
+    if not  eligible_pairs:
         eligible_pairs = [p for p in ACTIVE_PAIRS if p[1] >= 77]
 
     slots = []
@@ -907,10 +846,10 @@ async def run_loop(bot: Bot) -> None:
 
             close_dt = slot_dt + timedelta(minutes=1)
             while not stop.is_set():
-                rem = (close_dt - now_ist()).total_seconds()
-                if rem <= 0:
+                rem_sec = max(1.0, (close_dt - now_ist()).total_seconds())
+                if (close_dt - now_ist()).total_seconds() <= 0:
                     break
-                await asyncio.sleep(min(rem, 4.0))
+                await asyncio.sleep(min(rem_sec, 4.0))
 
             if stop.is_set():
                 break
@@ -922,14 +861,11 @@ async def run_loop(bot: Bot) -> None:
             is_weekend = now_ist().weekday() >= 5
 
             try:
-                candles, _ = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        build_candles,
-                        pair_name,
-                        34,
-                        not is_weekend,
-                    ),
-                    timeout=15.0,
+                candles, _ = await asyncio.to_thread(
+                    build_candles,
+                    pair_name,
+                    34,
+                    not is_weekend,
                 )
             except Exception:
                 candles = None
@@ -937,17 +873,16 @@ async def run_loop(bot: Bot) -> None:
             if not candles or len(candles) < 3:
                 candles, _ = build_candles(pair_name, 34, require_real_live=False)
 
-            stitched = stitch_candles(candles[-33:], scale)
-            entry_ref = stitched[-2][3]
-            close_price = stitched[-1][3]
-            is_win = (close_price > entry_ref) if direction == "CALL" else (close_price < entry_ref)
+            stitched = stitch_candles(candles[-32:], scale)
+            res_o, _, _, res_c = stitched[-1]
+            is_win = (res_c > res_o) if direction == "CALL" else (res_c < res_o)
 
             chart_buf = make_slot_result_chart(
                 pair=pair_name,
                 direction=direction,
                 payout=payout,
                 entry_time=slot_hm,
-                candles=stitched[-32:],
+                candles=stitched,
                 scale=scale,
                 is_win=is_win,
             )
@@ -987,4 +922,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-        
