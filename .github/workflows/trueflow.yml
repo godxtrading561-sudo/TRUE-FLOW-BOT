@@ -22,6 +22,7 @@ jobs:
       FUTURE_BOT_TOKEN: ${{ secrets.FUTURE_BOT_TOKEN }}
       AUTO_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.AUTO_SIGNAL_BOT_CHANNEL_ID }}
       FUTURE_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.FUTURE_SIGNAL_BOT_CHANNEL_ID }}
+      FOREX_CHANNEL_ID: ${{ secrets.FOREX_CHANNEL_ID }}
       CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
       OTC_API_KEY: ${{ secrets.OTC_API_KEY }}
 
@@ -52,4 +53,3 @@ jobs:
             git commit -m "chore: update 24x7 bot states [skip ci]"
             git push
           fi
-          
