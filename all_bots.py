@@ -27,14 +27,13 @@ BOT_CONFIGS = [
         "channel_envs": ["FUTURE_SIGNAL_BOT_CHANNEL_ID", "FUTURE_CHANNEL_ID", "CHANNEL_ID"],
         "channel_attr": "CHANNEL_ID",
     },
-    # Teesra / chautha bot jodna ho toh yahan add karo:
-    # {
-    #     "name": "forex_bot",
-    #     "module": "forexbot",
-    #     "token_envs": ["FOREX_BOT_TOKEN", "BOT_TOKEN"],
-    #     "channel_envs": ["FOREX_CHANNEL_ID", "CHANNEL_ID"],
-    #     "channel_attr": "CHANNEL_ID",
-    # },
+    {
+        "name": "forex_bot",
+        "module": "forexbot",
+        "token_envs": ["FOREX_BOT_TOKEN", "BOT_TOKEN"],
+        "channel_envs": ["FOREX_CHANNEL_ID", "CHANNEL_ID"],
+        "channel_attr": "CHANNEL_ID",
+    },
 ]
 
 
@@ -111,4 +110,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-          
