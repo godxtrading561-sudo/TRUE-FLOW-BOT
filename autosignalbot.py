@@ -32,7 +32,7 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-logger = logging.getLogger("autosignalbot")
+logger = logging.getLogger("signal_bot")
 
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("bot_state.json")
@@ -329,102 +329,47 @@ def _calc_atr(candles: list[tuple[float, float, float, float]], period: int = 14
     return sum(win) / max(1, len(win))
 
 
-def _calc_stoch(candles: list[tuple[float, float, float, float]], period: int = 14, smooth: int = 3) -> tuple[float, float]:
-    if len(candles) < period:
-        return 50.0, 50.0
-    k_vals = []
-    for i in range(len(candles)):
-        win = candles[max(0, i - period + 1) : i + 1]
-        low_p = min(x[2] for x in win)
-        high_p = max(x[1] for x in win)
-        c_now = candles[i][3]
-        if high_p - low_p <= 1e-12:
-            k_vals.append(50.0)
-        else:
-            k_vals.append(max(0.0, min(100.0, ((c_now - low_p) / (high_p - low_p)) * 100.0)))
-    d_vals = _sma(k_vals, smooth)
-    return k_vals[-1], d_vals[-1]
-
-
-def _calc_bb_pos(closes: list[float], period: int = 20) -> float:
-    if len(closes) < 5:
-        return 0.5
-    win = closes[-period:]
-    mid = sum(win) / len(win)
-    var = sum((x - mid) ** 2 for x in win) / len(win)
-    std = math.sqrt(var)
-    if std <= 1e-12:
-        return 0.5
-    upper = mid + 2.0 * std
-    lower = mid - 2.0 * std
-    if upper - lower <= 1e-12:
-        return 0.5
-    return (closes[-1] - lower) / (upper - lower)
-
-
 def evaluate_confluence_direction(candles: list[tuple[float, float, float, float]]) -> str | None:
-    if len(candles) < 20:
+    if len(candles) < 16:
         return None
 
     closes = [c[3] for c in candles]
     sma_5 = _sma(closes, 5)
     sma_12 = _sma(closes, 12)
-    sma_20 = _sma(closes, 20)
     ema_8 = _ema(closes, 8)
     ema_21 = _ema(closes, 21)
-    macd_line = [ema_8[i] - ema_21[i] for i in range(len(closes))]
-    macd_sig = _ema(macd_line, 5)
-    macd_hist = macd_line[-1] - macd_sig[-1]
-    prev_hist = macd_line[-2] - macd_sig[-2]
-
     _, rsi_last = _calc_rsi_series(closes, 14)
-    stoch_k, stoch_d = _calc_stoch(candles, 14, 3)
-    bb_pos = _calc_bb_pos(closes, 20)
     atr_val = _calc_atr(candles, 14)
 
     last_o, last_h, last_l, last_c = candles[-1]
-    prev_o, _, _, prev_c = candles[-2]
-    prev2_o, _, _, prev2_c = candles[-3]
-
     candle_rng = max(last_h - last_l, 1e-12)
     body_ratio = abs(last_c - last_o) / candle_rng
     if atr_val <= 1e-12 or candle_rng < atr_val * 0.25 or candle_rng > atr_val * 2.80 or body_ratio < 0.25:
         return None
 
-    swing_high = max(x[1] for x in candles[-12:-1])
-    swing_low = min(x[2] for x in candles[-12:-1])
-
     bull_score = sum([
         1 if sma_5[-1] > sma_12[-1] else 0,
         1 if sma_5[-1] >= sma_5[-2] - 1e-12 else 0,
         1 if ema_8[-1] > ema_21[-1] else 0,
-        1 if closes[-1] > sma_20[-1] else 0,
-        1 if (macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.70) else 0,
-        1 if (51 <= rsi_last <= 78) else 0,
-        1 if (stoch_k >= stoch_d and 45 <= stoch_k <= 90) else 0,
-        1 if (0.35 <= bb_pos <= 0.95) else 0,
+        1 if closes[-1] > sma_12[-1] else 0,
+        1 if 50 <= rsi_last <= 80 else 0,
         1 if last_c > last_o else 0,
-        1 if ((prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2])) else 0,
-        1 if (last_h <= swing_high * 1.005) else 0,
+        1 if closes[-1] >= closes[-2] else 0,
     ])
 
     bear_score = sum([
         1 if sma_5[-1] < sma_12[-1] else 0,
         1 if sma_5[-1] <= sma_5[-2] + 1e-12 else 0,
         1 if ema_8[-1] < ema_21[-1] else 0,
-        1 if closes[-1] < sma_20[-1] else 0,
-        1 if (macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.70) else 0,
-        1 if (22 <= rsi_last <= 49) else 0,
-        1 if (stoch_k <= stoch_d and 10 <= stoch_k <= 55) else 0,
-        1 if (0.05 <= bb_pos <= 0.65) else 0,
+        1 if closes[-1] < sma_12[-1] else 0,
+        1 if 20 <= rsi_last <= 50 else 0,
         1 if last_c < last_o else 0,
-        1 if ((prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2])) else 0,
-        1 if (last_l >= swing_low * 0.995) else 0,
+        1 if closes[-1] <= closes[-2] else 0,
     ])
 
-    if bull_score >= 9 and bull_score > bear_score:
+    if bull_score >= 5 and bull_score > bear_score:
         return "CALL"
-    if bear_score >= 9 and bear_score > bull_score:
+    if bear_score >= 5 and bear_score > bull_score:
         return "PUT"
     return None
 
@@ -537,6 +482,7 @@ def make_chart(
             )
         )
 
+    # Zero boxes on signal charts; bold full-body box strictly on entry candle in result charts
     if box_idx is not None and 0 <= box_idx < len(candles):
         bo, _, _, bc = candles[box_idx]
         body_top = max(bo, bc)
@@ -694,7 +640,7 @@ def now_ist() -> datetime:
 
 async def post_to_channel(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
-        logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID / CHANNEL_ID missing")
+        logger.error("CHANNEL_ID missing")
         return
     for attempt in range(1, 6):
         try:
@@ -718,7 +664,7 @@ async def run_loop(bot: Bot) -> None:
         except NotImplementedError:
             pass
 
-    logger.info("Auto Signal Bot 24/7 loop started at %s IST", now_ist().strftime("%H:%M:%S"))
+    logger.info("Bot loop started at %s IST", now_ist().strftime("%H:%M:%S"))
     try:
         chat = await bot.get_chat(chat_id=CHANNEL_ID)
         logger.info("Target channel: %s (%s)", chat.title or chat.username, chat.id)
@@ -728,17 +674,16 @@ async def run_loop(bot: Bot) -> None:
     while not stop.is_set():
         try:
             if not CHANNEL_ID:
-                logger.error("AUTO_SIGNAL_BOT_CHANNEL_ID / CHANNEL_ID not set")
+                logger.error("CHANNEL_ID not set")
                 await asyncio.sleep(10)
                 continue
 
             now_dt = now_ist()
-            if now_dt.second > 48:
-                await asyncio.sleep(60 - now_dt.second)
-                now_dt = now_ist()
-            target_s = random.randint(44, 48)
+            target_s = random.randint(45, 55)
             if now_dt.second < target_s:
                 await asyncio.sleep(target_s - now_dt.second)
+            elif now_dt.second > 55:
+                await asyncio.sleep((60 - now_dt.second) + target_s)
 
             sig_dt = now_ist()
             entry_dt = sig_dt.replace(second=0, microsecond=0) + timedelta(minutes=1)
@@ -753,9 +698,9 @@ async def run_loop(bot: Bot) -> None:
             last_pair = state.get("last_pair", "")
             is_weekend = sig_dt.weekday() >= 5
             base_pool = (
-                [p for p in ACTIVE_PAIRS if "(OTC)" in p[0] and p[1] >= 80]
+                [p for p in ACTIVE_PAIRS if "(OTC)" in p[0]]
                 if is_weekend
-                else [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0] and p[1] >= 80]
+                else [p for p in ACTIVE_PAIRS if "(OTC)" not in p[0]]
             ) or ACTIVE_PAIRS
 
             eligible = [
@@ -775,14 +720,11 @@ async def run_loop(bot: Bot) -> None:
             for cand_pair, cand_payout in pool:
                 _, _, _, cand_scale, _, _ = PAIR_MAP.get(cand_pair, PAIRS[0])
                 try:
-                    c_data, c_src = await asyncio.wait_for(
-                        asyncio.to_thread(
-                            build_candles,
-                            cand_pair,
-                            32,
-                            not is_weekend,
-                        ),
-                        timeout=15.0,
+                    c_data, c_src = await asyncio.to_thread(
+                        build_candles,
+                        cand_pair,
+                        32,
+                        not is_weekend,
                     )
                 except Exception:
                     c_data, c_src = None, None
@@ -801,9 +743,7 @@ async def run_loop(bot: Bot) -> None:
                 await asyncio.sleep(8)
                 continue
 
-            entry_ref_price = candles[-1][3]
             step = int(state.get("sent_count", 0)) + 1
-
             logger.info("Signal #%d | %s (%s) | %s | %s | Entry=%s", step, pair, payout, src, direction, entry_str)
             sig_img = make_chart(
                 pair=pair,
@@ -826,30 +766,26 @@ async def run_loop(bot: Bot) -> None:
             save_state(state)
 
             while not stop.is_set():
-                rem = (close_dt - now_ist()).total_seconds()
-                if rem <= 0:
+                wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
+                if (close_dt - now_ist()).total_seconds() <= 0:
                     break
-                await asyncio.sleep(min(rem, 4.0))
+                await asyncio.sleep(min(wait_sec, 4.0))
 
             if stop.is_set():
                 break
 
             try:
-                fresh_candles, _ = await asyncio.wait_for(
-                    asyncio.to_thread(
-                        build_candles,
-                        pair,
-                        34,
-                        not is_weekend,
-                    ),
-                    timeout=15.0,
+                fresh_candles, _ = await asyncio.to_thread(
+                    build_candles,
+                    pair,
+                    34,
+                    not is_weekend,
                 )
             except Exception:
                 fresh_candles = None
 
             if fresh_candles and len(fresh_candles) >= 2:
                 res_candles = stitch_candles(fresh_candles[-33:], scale)
-                res_o, res_h, res_l, res_c = res_candles[-1]
             else:
                 o_prev, _, _, c_prev = candles[-1]
                 res_o = c_prev
@@ -858,10 +794,10 @@ async def run_loop(bot: Bot) -> None:
                 res_h = max(res_o, res_c) + abs(res_c - res_o) * 0.35 + scale * 0.12
                 res_l = min(res_o, res_c) - abs(res_c - res_o) * 0.35 - scale * 0.12
                 res_candles = stitch_candles(list(candles[-32:]) + [(res_o, res_h, res_l, res_c)], scale)
-                res_o, res_h, res_l, res_c = res_candles[-1]
 
+            res_o, _, _, res_c = res_candles[-1]
             target_box_idx = len(res_candles) - 1
-            is_win = (res_c > entry_ref_price) if direction == "CALL" else (res_c < entry_ref_price)
+            is_win = (res_c > res_o) if direction == "CALL" else (res_c < res_o)
 
             wins_now = int(state.get("wins", 0)) + (1 if is_win else 0)
             losses_now = int(state.get("losses", 0)) + (0 if is_win else 1)
@@ -888,14 +824,10 @@ async def run_loop(bot: Bot) -> None:
             state["wins"] = wins_now
             state["losses"] = losses_now
             save_state(state)
-
-            after_dt = now_ist()
-            if after_dt.second >= 43:
-                await asyncio.sleep(60 - after_dt.second + 2)
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            logger.exception("Auto loop error: %s", exc)
+            logger.exception("Bot loop error: %s", exc)
             await asyncio.sleep(5)
 
 
@@ -912,4 +844,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-                   
