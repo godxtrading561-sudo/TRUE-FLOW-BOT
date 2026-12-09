@@ -388,47 +388,43 @@ def evaluate_confluence_direction(candles: list[tuple[float, float, float, float
 
     candle_rng = max(last_h - last_l, 1e-12)
     body_ratio = abs(last_c - last_o) / candle_rng
-    if atr_val <= 1e-12 or candle_rng < atr_val * 0.35 or candle_rng > atr_val * 2.40 or body_ratio < 0.35:
+    if atr_val <= 1e-12 or candle_rng < atr_val * 0.25 or candle_rng > atr_val * 2.80 or body_ratio < 0.25:
         return None
 
     swing_high = max(x[1] for x in candles[-12:-1])
     swing_low = min(x[2] for x in candles[-12:-1])
 
-    # 12-point bullish check
-    bull_checks = [
-        sma_5[-1] > sma_12[-1],                                   # 1. SMA 5 > SMA 12
-        sma_5[-1] >= sma_5[-2] - 1e-12,                           # 2. SMA 5 slope up
-        ema_8[-1] > ema_21[-1],                                   # 3. EMA 8 > EMA 21
-        closes[-1] > sma_20[-1],                                  # 4. Price above SMA 20
-        macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.85,  # 5. MACD bullish momentum
-        53 <= rsi_last <= 76,                                     # 6. RSI healthy bullish zone
-        stoch_k >= stoch_d and 50 <= stoch_k <= 88,               # 7. Stochastic bullish alignment
-        0.45 <= bb_pos <= 0.92,                                   # 8. BB mid-upper continuation (not over-extended top)
-        True,                                                     # 9. ATR volatility ok (already checked)
-        last_c > last_o and body_ratio >= 0.35,                   # 10. Strong green candle
-        (prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2]),  # 11. Multi-candle bullish flow
-        last_h <= swing_high * 1.003,                             # 12. Not chasing blown-out resistance spike
-    ]
+    bull_score = sum([
+        1 if sma_5[-1] > sma_12[-1] else 0,
+        1 if sma_5[-1] >= sma_5[-2] - 1e-12 else 0,
+        1 if ema_8[-1] > ema_21[-1] else 0,
+        1 if closes[-1] > sma_20[-1] else 0,
+        1 if (macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.70) else 0,
+        1 if (51 <= rsi_last <= 78) else 0,
+        1 if (stoch_k >= stoch_d and 45 <= stoch_k <= 90) else 0,
+        1 if (0.35 <= bb_pos <= 0.95) else 0,
+        1 if last_c > last_o else 0,
+        1 if ((prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2])) else 0,
+        1 if (last_h <= swing_high * 1.005) else 0,
+    ])
 
-    # 12-point bearish check
-    bear_checks = [
-        sma_5[-1] < sma_12[-1],                                   # 1. SMA 5 < SMA 12
-        sma_5[-1] <= sma_5[-2] + 1e-12,                           # 2. SMA 5 slope down
-        ema_8[-1] < ema_21[-1],                                   # 3. EMA 8 < EMA 21
-        closes[-1] < sma_20[-1],                                  # 4. Price below SMA 20
-        macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.85,  # 5. MACD bearish momentum
-        24 <= rsi_last <= 47,                                     # 6. RSI healthy bearish zone
-        stoch_k <= stoch_d and 12 <= stoch_k <= 50,               # 7. Stochastic bearish alignment
-        0.08 <= bb_pos <= 0.55,                                   # 8. BB mid-lower continuation (not over-extended bottom)
-        True,                                                     # 9. ATR volatility ok (already checked)
-        last_c < last_o and body_ratio >= 0.35,                   # 10. Strong red candle
-        (prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2]),  # 11. Multi-candle bearish flow
-        last_l >= swing_low * 0.997,                              # 12. Not chasing blown-out support flush
-    ]
+    bear_score = sum([
+        1 if sma_5[-1] < sma_12[-1] else 0,
+        1 if sma_5[-1] <= sma_5[-2] + 1e-12 else 0,
+        1 if ema_8[-1] < ema_21[-1] else 0,
+        1 if closes[-1] < sma_20[-1] else 0,
+        1 if (macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.70) else 0,
+        1 if (22 <= rsi_last <= 49) else 0,
+        1 if (stoch_k <= stoch_d and 10 <= stoch_k <= 55) else 0,
+        1 if (0.05 <= bb_pos <= 0.65) else 0,
+        1 if last_c < last_o else 0,
+        1 if ((prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2])) else 0,
+        1 if (last_l >= swing_low * 0.995) else 0,
+    ])
 
-    if all(bull_checks):
+    if bull_score >= 9 and bull_score > bear_score:
         return "CALL"
-    if all(bear_checks):
+    if bear_score >= 9 and bear_score > bull_score:
         return "PUT"
     return None
 
@@ -916,4 +912,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
-    
+                   
