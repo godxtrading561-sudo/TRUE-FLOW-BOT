@@ -601,7 +601,8 @@ def make_slot_result_chart(
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
     ax.set_yticklabels([_fmt_price(v, scale) foor v in y_ticks], color="#94a3b8", fontsize=7.4)
-    ax.yaxis.tick_right()
+    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.4)
+    
     ax.tick_params(axis="y", length=0, pad=5)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
