@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import math
 import os
 import random
 import signal
@@ -283,6 +284,16 @@ def _sma(values: list[float], period: int) -> list[float]:
     return out
 
 
+def _ema(values: list[float], period: int) -> list[float]:
+    if not values:
+        return []
+    k = 2.0 / (period + 1.0)
+    out = [values[0]]
+    for v in values[1:]:
+        out.append(v * k + out[-1] * (1.0 - k))
+    return out
+
+
 def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float], int]:
     if len(closes) < 2:
         return [50.0] * len(closes), 50
@@ -305,30 +316,119 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
+def _calc_atr(candles: list[tuple[float, float, float, float]], period: int = 14) -> float:
+    if len(candles) < 2:
+        return 0.0
+    trs = []
+    for i in range(1, len(candles)):
+        _, h, l, _ = candles[i]
+        prev_c = candles[i - 1][3]
+        tr = max(h - l, abs(h - prev_c), abs(l - prev_c))
+        trs.append(tr)
+    win = trs[-period:]
+    return sum(win) / max(1, len(win))
+
+
+def _calc_stoch(candles: list[tuple[float, float, float, float]], period: int = 14, smooth: int = 3) -> tuple[float, float]:
+    if len(candles) < period:
+        return 50.0, 50.0
+    k_vals = []
+    for i in range(len(candles)):
+        win = candles[max(0, i - period + 1) : i + 1]
+        low_p = min(x[2] for x in win)
+        high_p = max(x[1] for x in win)
+        c_now = candles[i][3]
+        if high_p - low_p <= 1e-12:
+            k_vals.append(50.0)
+        else:
+            k_vals.append(max(0.0, min(100.0, ((c_now - low_p) / (high_p - low_p)) * 100.0)))
+    d_vals = _sma(k_vals, smooth)
+    return k_vals[-1], d_vals[-1]
+
+
+def _calc_bb_pos(closes: list[float], period: int = 20) -> float:
+    if len(closes) < 5:
+        return 0.5
+    win = closes[-period:]
+    mid = sum(win) / len(win)
+    var = sum((x - mid) ** 2 for x in win) / len(win)
+    std = math.sqrt(var)
+    if std <= 1e-12:
+        return 0.5
+    upper = mid + 2.0 * std
+    lower = mid - 2.0 * std
+    if upper - lower <= 1e-12:
+        return 0.5
+    return (closes[-1] - lower) / (upper - lower)
+
+
 def evaluate_confluence_direction(candles: list[tuple[float, float, float, float]]) -> str | None:
-    if len(candles) < 14:
+    if len(candles) < 20:
         return None
+
     closes = [c[3] for c in candles]
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
+    sma_5 = _sma(closes, 5)
+    sma_12 = _sma(closes, 12)
+    sma_20 = _sma(closes, 20)
+    ema_8 = _ema(closes, 8)
+    ema_21 = _ema(closes, 21)
+    macd_line = [ema_8[i] - ema_21[i] for i in range(len(closes))]
+    macd_sig = _ema(macd_line, 5)
+    macd_hist = macd_line[-1] - macd_sig[-1]
+    prev_hist = macd_line[-2] - macd_sig[-2]
+
     _, rsi_last = _calc_rsi_series(closes, 14)
+    stoch_k, stoch_d = _calc_stoch(candles, 14, 3)
+    bb_pos = _calc_bb_pos(closes, 20)
+    atr_val = _calc_atr(candles, 14)
 
-    fast_now, fast_prev = sma_fast[-1], sma_fast[-2]
-    slow_now, slow_prev = sma_slow[-1], sma_slow[-2]
-    last_o, _, _, last_c = candles[-1]
+    last_o, last_h, last_l, last_c = candles[-1]
     prev_o, _, _, prev_c = candles[-2]
+    prev2_o, _, _, prev2_c = candles[-3]
 
-    bull_sma = (fast_now > slow_now) and (fast_now >= fast_prev - 1e-12)
-    bear_sma = (fast_now < slow_now) and (fast_now <= fast_prev + 1e-12)
-    bull_cross = (fast_prev <= slow_prev) and (fast_now > slow_now)
-    bear_cross = (fast_prev >= slow_prev) and (fast_now < slow_now)
+    candle_rng = max(last_h - last_l, 1e-12)
+    body_ratio = abs(last_c - last_o) / candle_rng
+    if atr_val <= 1e-12 or candle_rng < atr_val * 0.35 or candle_rng > atr_val * 2.40 or body_ratio < 0.35:
+        return None
 
-    bull_candles = (last_c > last_o) or (prev_c > prev_o and closes[-1] >= closes[-2])
-    bear_candles = (last_c < last_o) or (prev_c < prev_o and closes[-1] <= closes[-2])
+    swing_high = max(x[1] for x in candles[-12:-1])
+    swing_low = min(x[2] for x in candles[-12:-1])
 
-    if (bull_sma or bull_cross) and bull_candles and rsi_last >= 52 and rsi_last <= 80:
+    # 12-point bullish check
+    bull_checks = [
+        sma_5[-1] > sma_12[-1],                                   # 1. SMA 5 > SMA 12
+        sma_5[-1] >= sma_5[-2] - 1e-12,                           # 2. SMA 5 slope up
+        ema_8[-1] > ema_21[-1],                                   # 3. EMA 8 > EMA 21
+        closes[-1] > sma_20[-1],                                  # 4. Price above SMA 20
+        macd_line[-1] > macd_sig[-1] and macd_hist >= prev_hist * 0.85,  # 5. MACD bullish momentum
+        53 <= rsi_last <= 76,                                     # 6. RSI healthy bullish zone
+        stoch_k >= stoch_d and 50 <= stoch_k <= 88,               # 7. Stochastic bullish alignment
+        0.45 <= bb_pos <= 0.92,                                   # 8. BB mid-upper continuation (not over-extended top)
+        True,                                                     # 9. ATR volatility ok (already checked)
+        last_c > last_o and body_ratio >= 0.35,                   # 10. Strong green candle
+        (prev_c > prev_o) or (prev2_c > prev2_o and closes[-1] > closes[-2]),  # 11. Multi-candle bullish flow
+        last_h <= swing_high * 1.003,                             # 12. Not chasing blown-out resistance spike
+    ]
+
+    # 12-point bearish check
+    bear_checks = [
+        sma_5[-1] < sma_12[-1],                                   # 1. SMA 5 < SMA 12
+        sma_5[-1] <= sma_5[-2] + 1e-12,                           # 2. SMA 5 slope down
+        ema_8[-1] < ema_21[-1],                                   # 3. EMA 8 < EMA 21
+        closes[-1] < sma_20[-1],                                  # 4. Price below SMA 20
+        macd_line[-1] < macd_sig[-1] and macd_hist <= prev_hist * 0.85,  # 5. MACD bearish momentum
+        24 <= rsi_last <= 47,                                     # 6. RSI healthy bearish zone
+        stoch_k <= stoch_d and 12 <= stoch_k <= 50,               # 7. Stochastic bearish alignment
+        0.08 <= bb_pos <= 0.55,                                   # 8. BB mid-lower continuation (not over-extended bottom)
+        True,                                                     # 9. ATR volatility ok (already checked)
+        last_c < last_o and body_ratio >= 0.35,                   # 10. Strong red candle
+        (prev_c < prev_o) or (prev2_c < prev2_o and closes[-1] < closes[-2]),  # 11. Multi-candle bearish flow
+        last_l >= swing_low * 0.997,                              # 12. Not chasing blown-out support flush
+    ]
+
+    if all(bull_checks):
         return "CALL"
-    if (bear_sma or bear_cross) and bear_candles and rsi_last <= 48 and rsi_last >= 20:
+    if all(bear_checks):
         return "PUT"
     return None
 
@@ -816,3 +916,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
