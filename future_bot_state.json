@@ -2,188 +2,188 @@
   "slots": [
     {
       "index": 1,
-      "pair": "AUD/USD",
-      "code": "AUDUSD",
-      "time": "02:37",
-      "direction": "CALL",
-      "payout": "84%",
+      "pair": "GBP/USD",
+      "code": "GBPUSD",
+      "time": "13:34",
+      "direction": "PUT",
+      "payout": "89%",
       "status": "LOSS"
     },
     {
       "index": 2,
-      "pair": "USD/JPY",
-      "code": "USDJPY",
-      "time": "02:41",
+      "pair": "EUR/CAD",
+      "code": "EURCAD",
+      "time": "13:36",
       "direction": "CALL",
       "payout": "86%",
       "status": "LOSS"
     },
     {
       "index": 3,
-      "pair": "USD/CAD",
-      "code": "USDCAD",
-      "time": "02:44",
+      "pair": "EUR/GBP",
+      "code": "EURGBP",
+      "time": "13:41",
       "direction": "PUT",
-      "payout": "86%",
-      "status": "LOSS"
+      "payout": "88%",
+      "status": "PENDING"
     },
     {
       "index": 4,
-      "pair": "AUD/USD",
-      "code": "AUDUSD",
-      "time": "02:46",
-      "direction": "CALL",
-      "payout": "84%",
-      "status": "LOSS"
+      "pair": "GBP/JPY",
+      "code": "GBPJPY",
+      "time": "13:44",
+      "direction": "PUT",
+      "payout": "90%",
+      "status": "PENDING"
     },
     {
       "index": 5,
-      "pair": "GBP/AUD",
-      "code": "GBPAUD",
-      "time": "02:51",
+      "pair": "CHF/JPY",
+      "code": "CHFJPY",
+      "time": "13:49",
       "direction": "PUT",
-      "payout": "85%",
-      "status": "LOSS"
+      "payout": "87%",
+      "status": "PENDING"
     },
     {
       "index": 6,
-      "pair": "EUR/USD",
-      "code": "EURUSD",
-      "time": "02:53",
+      "pair": "GBP/CAD",
+      "code": "GBPCAD",
+      "time": "13:52",
       "direction": "CALL",
       "payout": "88%",
-      "status": "WIN"
+      "status": "PENDING"
     },
     {
       "index": 7,
-      "pair": "USD/CAD",
-      "code": "USDCAD",
-      "time": "02:56",
-      "direction": "PUT",
-      "payout": "88%",
-      "status": "WIN"
+      "pair": "AUD/CAD",
+      "code": "AUDCAD",
+      "time": "13:54",
+      "direction": "CALL",
+      "payout": "86%",
+      "status": "PENDING"
     },
     {
       "index": 8,
-      "pair": "USD/CHF",
-      "code": "USDCHF",
-      "time": "02:59",
+      "pair": "GBP/CAD",
+      "code": "GBPCAD",
+      "time": "13:59",
       "direction": "CALL",
-      "payout": "87%",
-      "status": "LOSS"
+      "payout": "84%",
+      "status": "PENDING"
     },
     {
       "index": 9,
-      "pair": "USD/JPY",
-      "code": "USDJPY",
-      "time": "03:02",
+      "pair": "EUR/JPY",
+      "code": "EURJPY",
+      "time": "14:01",
       "direction": "PUT",
-      "payout": "88%",
-      "status": "WIN"
+      "payout": "85%",
+      "status": "PENDING"
     },
     {
       "index": 10,
-      "pair": "EUR/CAD",
-      "code": "EURCAD",
-      "time": "03:05",
+      "pair": "AUD/CHF",
+      "code": "AUDCHF",
+      "time": "14:06",
       "direction": "CALL",
       "payout": "86%",
-      "status": "LOSS"
+      "status": "PENDING"
     },
     {
       "index": 11,
-      "pair": "USD/CHF",
-      "code": "USDCHF",
-      "time": "03:10",
-      "direction": "CALL",
-      "payout": "86%",
-      "status": "LOSS"
+      "pair": "EUR/GBP",
+      "code": "EURGBP",
+      "time": "14:09",
+      "direction": "PUT",
+      "payout": "88%",
+      "status": "PENDING"
     },
     {
       "index": 12,
-      "pair": "USD/JPY",
-      "code": "USDJPY",
-      "time": "03:12",
+      "pair": "AUD/CHF",
+      "code": "AUDCHF",
+      "time": "14:11",
       "direction": "CALL",
-      "payout": "87%",
-      "status": "LOSS"
+      "payout": "83%",
+      "status": "PENDING"
     },
     {
       "index": 13,
-      "pair": "GBP/CAD",
-      "code": "GBPCAD",
-      "time": "03:16",
+      "pair": "GBP/USD",
+      "code": "GBPUSD",
+      "time": "14:15",
       "direction": "PUT",
-      "payout": "88%",
-      "status": "LOSS"
+      "payout": "86%",
+      "status": "PENDING"
     },
     {
       "index": 14,
-      "pair": "AUD/CAD",
-      "code": "AUDCAD",
-      "time": "03:19",
-      "direction": "CALL",
-      "payout": "88%",
-      "status": "LOSS"
+      "pair": "EUR/JPY",
+      "code": "EURJPY",
+      "time": "14:17",
+      "direction": "PUT",
+      "payout": "87%",
+      "status": "PENDING"
     },
     {
       "index": 15,
-      "pair": "GBP/CAD",
-      "code": "GBPCAD",
-      "time": "03:22",
-      "direction": "PUT",
-      "payout": "86%",
-      "status": "WIN"
+      "pair": "AUD/CHF",
+      "code": "AUDCHF",
+      "time": "14:19",
+      "direction": "CALL",
+      "payout": "84%",
+      "status": "PENDING"
     },
     {
       "index": 16,
-      "pair": "EUR/CAD",
-      "code": "EURCAD",
-      "time": "03:27",
-      "direction": "CALL",
+      "pair": "CAD/JPY",
+      "code": "CADJPY",
+      "time": "14:21",
+      "direction": "PUT",
       "payout": "88%",
-      "status": "LOSS"
+      "status": "PENDING"
     },
     {
       "index": 17,
-      "pair": "CHF/JPY",
-      "code": "CHFJPY",
-      "time": "03:32",
+      "pair": "AUD/CHF",
+      "code": "AUDCHF",
+      "time": "14:24",
       "direction": "CALL",
-      "payout": "88%",
-      "status": "LOSS"
+      "payout": "87%",
+      "status": "PENDING"
     },
     {
       "index": 18,
-      "pair": "GBP/AUD",
-      "code": "GBPAUD",
-      "time": "03:34",
+      "pair": "EUR/USD",
+      "code": "EURUSD",
+      "time": "14:29",
       "direction": "PUT",
-      "payout": "84%",
+      "payout": "87%",
       "status": "PENDING"
     },
     {
       "index": 19,
-      "pair": "EUR/JPY",
-      "code": "EURJPY",
-      "time": "03:37",
+      "pair": "USD/CHF",
+      "code": "USDCHF",
+      "time": "14:32",
       "direction": "CALL",
-      "payout": "87%",
+      "payout": "84%",
       "status": "PENDING"
     },
     {
       "index": 20,
-      "pair": "EUR/GBP",
-      "code": "EURGBP",
-      "time": "03:40",
+      "pair": "USD/CAD",
+      "code": "USDCAD",
+      "time": "14:34",
       "direction": "CALL",
-      "payout": "92%",
+      "payout": "86%",
       "status": "PENDING"
     }
   ],
-  "current_slot_idx": 17,
+  "current_slot_idx": 2,
   "schedule_posted": true,
-  "total_sent": 457,
-  "total_wins": 238,
-  "total_losses": 219
+  "total_sent": 562,
+  "total_wins": 288,
+  "total_losses": 274
 }
