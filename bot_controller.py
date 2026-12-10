@@ -16,7 +16,9 @@ logger = logging.getLogger("bot_controller")
 IST = ZoneInfo("Asia/Kolkata")
 CONTROLLER_STATE_FILE = Path("controller_state.json")
 
-ADMIN_USER_ID = int(os.getenv("ADMIN_USER_ID", "0") or "0")
+ADMIN_USER_ID = int(
+    (os.getenv("ADMIN_USER_ID") or os.getenv("ADMIN_ID") or "0").strip() or "0"
+)
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").lstrip("@").strip()
 
 MAX_LIMITS = {
@@ -517,4 +519,10 @@ async def run_controller(token: str) -> None:
         await controller_housekeeping_loop(app.bot)
     finally:
         await app.updater.stop()
-  
+        await app.stop()
+        await app.shutdown()
+        :
+        await app.updater.stop()
+        await app.stop()
+        await app.shutdown()
+        
