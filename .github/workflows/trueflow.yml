@@ -25,6 +25,7 @@ jobs:
       FOREX_CHANNEL_ID: ${{ secrets.FOREX_CHANNEL_ID }}
       CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
       OTC_API_KEY: ${{ secrets.OTC_API_KEY }}
+      ADMIN_ID: ${{ secrets.ADMIN_ID }}
       ADMIN_USER_ID: ${{ secrets.ADMIN_USER_ID }}
       ADMIN_USERNAME: ${{ secrets.ADMIN_USERNAME }}
 
