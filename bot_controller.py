@@ -16,9 +16,7 @@ logger = logging.getLogger("bot_controller")
 IST = ZoneInfo("Asia/Kolkata")
 CONTROLLER_STATE_FILE = Path("controller_state.json")
 
-ADMIN_USER_ID = int(
-    (os.getenv("ADMIN_USER_ID") or os.getenv("ADMIN_ID") or "0").strip() or "0"
-)
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip() or "0")
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "").lstrip("@").strip()
 
 MAX_LIMITS = {
@@ -280,7 +278,7 @@ async def _detect_channel_owner(bot: Bot, channel_id: str, fallback_id: int | No
             if adm.status == "creator" and not adm.user.is_bot:
                 return adm.user.id
         for adm in admins:
-            if not adm.user.is_bot and adm.user.id != ADMIN_USER_ID:
+            if not adm.user.is_bot and adm.user.id != ADMIN_ID:
                 return adm.user.id
     except Exception as exc:
         logger.warning("[controller] Could not inspect admins of %s: %s", channel_id, exc)
@@ -309,7 +307,7 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     })
     buyer["username"] = user.username or buyer.get("username", "")
     buyer["name"] = user.full_name or buyer.get("name", "")
-    if user.id != ADMIN_USER_ID:
+    if user.id != ADMIN_ID:
         state["last_starter_id"] = user.id
     save_controller_state(state)
 
@@ -325,7 +323,7 @@ async def handle_dm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = msg.text.strip()
     state = load_controller_state()
 
-    if ADMIN_USER_ID and user.id == ADMIN_USER_ID:
+    if ADMIN_ID and user.id == ADMIN_ID:
         parsed = _parse_admin_activation(text)
         if parsed:
             btype, cid = parsed
@@ -518,10 +516,6 @@ async def run_controller(token: str) -> None:
     try:
         await controller_housekeeping_loop(app.bot)
     finally:
-        await app.updater.stop()
-        await app.stop()
-        await app.shutdown()
-        :
         await app.updater.stop()
         await app.stop()
         await app.shutdown()
