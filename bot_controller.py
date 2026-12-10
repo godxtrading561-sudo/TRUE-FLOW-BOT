@@ -59,8 +59,8 @@ def today_str() -> str:
 
 def load_controller_state() -> dict:
     default = {
-        "buyers": {},       # user_id_str -> {"username": "", "name": "", "pending_setup_queue": [], "current_setup_bot": None}
-        "channels": {},     # channel_id_str -> {"bot_type": "forex|future|auto", "owner_id": int, "active": bool, "joined_at": iso, "expires_at": iso, "daily_limit": int, "setup_date": "YYYY-MM-DD", "trades_today": 0, "wins_today": 0, "losses_today": 0, "summary_sent_date": ""}
+        "buyers": {},
+        "channels": {},
         "last_starter_id": None,
     }
     if not CONTROLLER_STATE_FILE.exists():
@@ -80,15 +80,11 @@ def save_controller_state(state: dict) -> None:
     tmp.replace(CONTROLLER_STATE_FILE)
 
 
-# --- Public Gate & Counter Functions for Signal Bots ---
-
 def can_send_signal(bot_type: str, channel_id: str) -> bool:
-    """Har signal bot signal bhejne se pehle isko check karega."""
     cid = str(channel_id).strip()
     if not cid:
         return False
     now = now_ist()
-    # Raat 10:00 PM se subah 6:00 AM tak band
     if now.hour >= 22 or now.hour < 6:
         return False
 
@@ -97,12 +93,10 @@ def can_send_signal(bot_type: str, channel_id: str) -> bool:
     if not ch or not ch.get("active"):
         return False
 
-    # Validity check
     exp_iso = ch.get("expires_at")
     if exp_iso and now >= datetime.fromisoformat(exp_iso):
         return False
 
-    # Aaj ka daily limit set hua hai ya nahi
     if ch.get("setup_date") != today_str():
         return False
 
@@ -137,17 +131,6 @@ def record_trade_result(channel_id: str, is_win: bool) -> None:
         ch["losses_today"] = int(ch.get("losses_today", 0)) + 1
     save_controller_state(state)
 
-
-def get_active_channels_for_type(bot_type: str) -> list[str]:
-    """Return all active channel IDs for a given bot_type ('forex', 'future', 'auto')."""
-    state = load_controller_state()
-    return [
-        cid for cid, info in state["channels"].items()
-        if info.get("bot_type") == bot_type and info.get("active")
-    ]
-
-
-# --- Message Templates ---
 
 def _welcome_msg() -> str:
     return (
@@ -257,10 +240,7 @@ def _daily_summary_msg(total: int, won: int, lost: int) -> str:
     )
 
 
-# --- Helpers ---
-
 def _normalize_digits(text: str) -> str:
-    """Convert Unicode mathematical bold digits (𝟬-𝟵) to normal ASCII (0-9)."""
     out = []
     for ch in text:
         code = ord(ch)
@@ -313,8 +293,6 @@ def _owner_active_types(state: dict, owner_id: int) -> list[str]:
     return [t for t in BOT_ORDER if t in found]
 
 
-# --- Handlers ---
-
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if not user or not update.message:
@@ -345,7 +323,6 @@ async def handle_dm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     text = msg.text.strip()
     state = load_controller_state()
 
-    # 1. Admin activation command message
     if ADMIN_USER_ID and user.id == ADMIN_USER_ID:
         parsed = _parse_admin_activation(text)
         if parsed:
@@ -389,7 +366,6 @@ async def handle_dm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await msg.reply_text(f"✅ Activated {btype.upper()} ({cid}) for Buyer ID {owner_id} (Total active bots: {len(owner_types)})")
             return
 
-    # 2. Buyer daily limit setup reply (e.g., 10 / 100 / 300)
     uid_str = str(user.id)
     buyer = state["buyers"].get(uid_str)
     if not buyer or not buyer.get("current_setup_bot"):
@@ -408,7 +384,6 @@ async def handle_dm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await msg.reply_text(f"⚠️ Maximum allowed for {curr_bot.upper()} BOT is {max_allowed}. Please enter between 1 and {max_allowed}.")
         return
 
-    # Save today's limit on all active channels of this bot_type owned by this buyer
     for cid, ch in state["channels"].items():
         if ch.get("owner_id") == user.id and ch.get("active") and ch.get("bot_type") == curr_bot:
             ch["daily_limit"] = val
@@ -441,8 +416,6 @@ async def handle_dm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await msg.reply_text(_all_limits_summary_msg(limits_map))
 
 
-# --- Background Scheduler (1-Month Expiry, 10 PM Summary, Morning Setup Prompt) ---
-
 async def controller_housekeeping_loop(bot: Bot) -> None:
     last_morning_prompt_date = ""
     while True:
@@ -452,7 +425,6 @@ async def controller_housekeeping_loop(bot: Bot) -> None:
             state = load_controller_state()
             changed = False
 
-            # A. Check 1-month expiry
             for cid, ch in state["channels"].items():
                 if not ch.get("active"):
                     continue
@@ -471,7 +443,6 @@ async def controller_housekeeping_loop(bot: Bot) -> None:
                         except Exception as exc:
                             logger.warning("[controller] Deactivation DM failed: %s", exc)
 
-            # B. Raat 10:00 PM IST Today Summary
             if now.hour == 22 and now.minute < 5:
                 for cid, ch in state["channels"].items():
                     if not ch.get("active"):
@@ -494,7 +465,6 @@ async def controller_housekeeping_loop(bot: Bot) -> None:
                         except Exception:
                             pass
 
-            # C. Morning Daily Setup Prompt (6:00 AM IST onwards)
             if 6 <= now.hour < 22 and last_morning_prompt_date != t_str:
                 last_morning_prompt_date = t_str
                 owners_needing_setup: dict[int, list[str]] = {}
@@ -510,3 +480,41 @@ async def controller_housekeeping_loop(bot: Bot) -> None:
                     if not ordered:
                         continue
                     buyer_rec = state["buyers"].setdefault(str(oid), {
+                        "username": "",
+                        "name": "",
+                        "pending_setup_queue": [],
+                        "current_setup_bot": None,
+                    })
+                    buyer_rec["pending_setup_queue"] = ordered[1:]
+                    buyer_rec["current_setup_bot"] = ordered[0]
+                    changed = True
+                    try:
+                        await bot.send_message(chat_id=oid, text=_setup_prompt_msg(ordered[0], is_next=False))
+                    except Exception as exc:
+                        logger.warning("[controller] Morning setup DM failed for %s: %s", oid, exc)
+
+            if changed:
+                save_controller_state(state)
+        except Exception as exc:
+            logger.exception("[controller] Housekeeping error: %s", exc)
+
+        await asyncio.sleep(30)
+
+
+async def run_controller(token: str) -> None:
+    if not token:
+        logger.error("[controller] BOT_TOKEN missing")
+        return
+    app = Application.builder().token(token).build()
+    app.add_handler(CommandHandler(["start", "startbot"], cmd_start))
+    app.add_handler(MessageHandler(filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND, handle_dm))
+
+    await app.initialize()
+    await app.start()
+    await app.updater.start_polling(drop_pending_updates=True)
+    logger.info("[controller] Bot Controller polling started")
+    try:
+        await controller_housekeeping_loop(app.bot)
+    finally:
+        await app.updater.stop()
+  
