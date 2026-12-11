@@ -43,12 +43,12 @@ CHANNEL_ID = (
 ).strip()
 
 FOREX_PAIRS = [
+    ("GBP/USD", "GBPUSD=X", 5, 1.30200, 0.00022),
+    ("EUR/USD", "EURUSD=X", 5, 1.08500, 0.00020),
     ("USD/JPY", "USDJPY=X", 3, 152.400, 0.04200),
-    ("EUR/USD", "EURUSD=X", 5, 1.08500, 0.00018),
-    ("GBP/USD", "GBPUSD=X", 5, 1.29859, 0.00020),
     ("EUR/JPY", "EURJPY=X", 3, 167.250, 0.03800),
     ("GBP/JPY", "GBPJPY=X", 3, 196.400, 0.04500),
-    ("AUD/USD", "AUDUSD=X", 5, 0.65800, 0.00018),
+    ("AUD/USD", "AUDUSD=X", 5, 0.65800, 0.00020),
 ]
 
 BOLD_MAP = str.maketrans({
@@ -205,28 +205,16 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
-def _fmt_price(val: float, scale: float) -> str:
-    if scale >= 1.0:
-        return f"{val:.2f}"
-    if scale >= 0.01:
-        return f"{val:.3f}"
-    return f"{val:.5f}"
+def _fmt_price(val: float, decimals: int) -> str:
+    return f"{val:.{decimals}f}"
 
 
-def make_chart(
-    pair: str,
-    direction: str,
-    payout: str,
+def make_forex_chart(
+    order: dict,
     entry_time: str,
-    candles,
-    scale: float,
+    candles: list[tuple[float, float, float, float]],
     badge_text: str = "SIGNAL",
     badge_color: str = "#1d4ed8",
-    box_idx: int | None = None,
-    is_win: bool = True,
-    entry_price: float | None = None,
-    sl_price: float | None = None,
-    tp_price: float | None = None,
 ) -> BytesIO:
     bg_color = "#05070a"
     fig = plt.figure(figsize=(12.0, 6.2), dpi=160, facecolor=bg_color)
@@ -243,15 +231,23 @@ def make_chart(
     ax = fig.add_subplot(gs[0], facecolor=bg_color)
     ax_rsi = fig.add_subplot(gs[1], facecolor=bg_color, sharex=ax)
 
+    pair = order["pair"]
+    decimals = int(order.get("decimals", 5))
+    scale = float(order.get("scale", 0.0002))
+    side = order["side"]
+    entry_p = float(order["entry_price"])
+    sl_p = float(order["sl_price"])
+    tp_p = float(order["tp_price"])
+
     clean_pair = pair.replace(" (OTC)", "-OTC").replace("/", "")
-    side_txt = "BUY" if direction == "CALL" else "SELL"
-    tf_label = "1M OTC CHART" if "(OTC)" in pair else "1M CHART"
+    side_txt = "SELL" if side == "SHORT" else "BUY"
+    payout_txt = "86%"
 
     fig.text(0.015, 0.952, clean_pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
     fig.text(
         0.015,
         0.912,
-        f"{clean_pair} | M1 | {side_txt} | {payout} Payout | {entry_time} UTC+5:30",
+        f"{clean_pair} | M1 | {side_txt} | {payout_txt} Payout | {entry_time} UTC+5:30",
         color="#94a3b8",
         fontsize=7.8,
         ha="left",
@@ -285,26 +281,44 @@ def make_chart(
     highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
 
-    extra_vals = [v for v in (entry_price, sl_price, tp_price) if v is not None]
-    raw_span = max(highs + extra_vals) - min(lows + extra_vals)
-    span = max(raw_span, scale * 2.0, 1e-6)
-    y_min = min(lows + extra_vals) - span * 0.12
-    y_max = max(highs + extra_vals) + span * 0.12
+    all_y = lows + highs + [entry_p, sl_p, tp_p]
+    raw_span = max(max(all_y) - min(all_y), scale * 2.0, 1e-6)
+    y_min = min(all_y) - raw_span * 0.12
+    y_max = max(all_y) + raw_span * 0.12
+
+    n = len(candles)
+    zone_start = max(0, n - 4)
+    zone_w = (n - 0.5) - zone_start
 
     ax.set_ylim(y_min, y_max)
-    ax.set_xlim(-0.5, len(candles) - 0.5)
+    ax.set_xlim(-0.5, n - 0.5)
 
-    xs = list(range(len(candles)))
+    # Shaded SL & TP position zone on right side like reference chart
+    if side == "SHORT":
+        sl_bot, sl_top = min(entry_p, sl_p), max(entry_p, sl_p)
+        tp_bot, tp_top = min(entry_p, tp_p), max(entry_p, tp_p)
+    else:
+        tp_bot, tp_top = min(entry_p, tp_p), max(entry_p, tp_p)
+        sl_bot, sl_top = min(entry_p, sl_p), max(entry_p, sl_p)
+
+    ax.add_patch(Rectangle((zone_start, sl_bot), zone_w, max(sl_top - sl_bot, 1e-9), facecolor="#7f1d1d", alpha=0.55, edgecolor="none", zorder=1))
+    ax.add_patch(Rectangle((zone_start, tp_bot), zone_w, max(tp_top - tp_bot, 1e-9), facecolor="#14532d", alpha=0.55, edgecolor="none", zorder=1))
+
+    ax.hlines(sl_p, zone_start, n - 0.5, colors="#ef4444", linewidth=1.6, zorder=4)
+    ax.hlines(entry_p, zone_start, n - 0.5, colors="#e2e8f0", linewidth=1.6, zorder=4)
+    ax.hlines(tp_p, zone_start, n - 0.5, colors="#22c55e", linewidth=1.6, zorder=4)
+
+    xs = list(range(n))
     sma_fast = _sma(closes, 5)
     sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
+    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=5)
+    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=5)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
         col = "#16a34a" if bull else "#ef4444"
         ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
-        body_h = max(abs(c - o), span * 0.025)
+        body_h = max(abs(c - o), raw_span * 0.025)
         ax.add_patch(
             Rectangle(
                 (idx - 0.28, min(o, c)),
@@ -317,75 +331,19 @@ def make_chart(
             )
         )
 
-    if entry_price is not None:
-        ax.axhline(entry_price, color="#38bdf8", linestyle="--", linewidth=1.25, alpha=0.95, zorder=5)
-        ax.text(
-            0.008,
-            entry_price,
-            f" ENTRY {_fmt_price(entry_price, scale)} ",
-            color="#38bdf8",
-            fontsize=7.2,
-            fontweight="bold",
-            va="bottom",
-            ha="left",
-            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#38bdf8", alpha=0.9),
-        )
-    if tp_price is not None:
-        ax.axhline(tp_price, color="#22c55e", linestyle=":", linewidth=1.25, alpha=0.95, zorder=5)
-        ax.text(
-            0.008,
-            tp_price,
-            f" TP {_fmt_price(tp_price, scale)} ",
-            color="#22c55e",
-            fontsize=7.2,
-            fontweight="bold",
-            va="bottom",
-            ha="left",
-            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#22c55e", alpha=0.9),
-        )
-    if sl_price is not None:
-        ax.axhline(sl_price, color="#ef4444", linestyle=":", linewidth=1.25, alpha=0.95, zorder=5)
-        ax.text(
-            0.008,
-            sl_price,
-            f" SL {_fmt_price(sl_price, scale)} ",
-            color="#ef4444",
-            fontsize=7.2,
-            fontweight="bold",
-            va="top",
-            ha="left",
-            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#ef4444", alpha=0.9),
-        )
-
-    if box_idx is not None and 0 <= box_idx < len(candles):
-        bo, bh, bl, bc = candles[box_idx]
-        body_top = max(bo, bc)
-        body_bot = min(bo, bc)
-        pad = max((body_top - body_bot) * 0.16, scale * 0.10)
-        box_top = body_top + pad
-        box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, span * 0.055)
-        box_col = "#22c55e" if is_win else "#ef4444"
-
-        ax.add_patch(
-            Rectangle(
-                (box_idx - 0.44, box_bot),
-                0.88,
-                box_h,
-                fill=False,
-                edgecolor=box_col,
-                linewidth=3.5,
-                zorder=6,
-            )
-        )
-
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
-    ax.set_yticklabels([_fmt_price(v, scale) for v in y_ticks], color="#94a3b8", fontsize=7.4)
+    ax.set_yticklabels([_fmt_price(v, decimals) for v in y_ticks], color="#94a3b8", fontsize=7.4)
     ax.yaxis.tick_right()
     ax.tick_params(axis="y", length=0, pad=5)
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
+
+    # Highlight SL, Entry, TP price badges on right axis
+    trans_y = ax.get_yaxis_transform()
+    ax.text(1.005, sl_p, f" {_fmt_price(sl_p, decimals)} ", transform=trans_y, color="#ffffff", fontsize=7.2, fontweight="bold", va="center", ha="left", bbox=dict(boxstyle="round,pad=0.18", facecolor="#dc2626", edgecolor="none"), clip_on=False)
+    ax.text(1.005, entry_p, f" {_fmt_price(entry_p, decimals)} ", transform=trans_y, color="#0f172a", fontsize=7.2, fontweight="bold", va="center", ha="left", bbox=dict(boxstyle="round,pad=0.18", facecolor="#e2e8f0", edgecolor="none"), clip_on=False)
+    ax.text(1.005, tp_p, f" {_fmt_price(tp_p, decimals)} ", transform=trans_y, color="#052e16", fontsize=7.2, fontweight="bold", va="center", ha="left", bbox=dict(boxstyle="round,pad=0.18", facecolor="#22c55e", edgecolor="none"), clip_on=False)
 
     rsi_series, rsi_last = _calc_rsi_series(closes, 14)
     ax_rsi.set_ylim(0.0, 100.0)
@@ -403,11 +361,11 @@ def make_chart(
             )
         )
 
-    tick_indices = list(range(0, len(candles), 3))
+    tick_indices = list(range(0, n, 3))
     now_clock = dt.datetime.strptime(entry_time, "%H:%M")
     tick_labels = []
     for idx in tick_indices:
-        offset_min = idx - (len(candles) - 1)
+        offset_min = idx - (n - 1)
         dt_lbl = now_clock + dt.timedelta(minutes=offset_min)
         tick_labels.append(dt_lbl.strftime("%H:%M"))
 
@@ -417,31 +375,14 @@ def make_chart(
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
 
-    ax_rsi.text(
-        0.005,
-        0.22,
-        "RSI",
-        transform=ax_rsi.transAxes,
-        color="#94a3b8",
-        fontsize=7.2,
-        ha="left",
-        va="center",
-    )
+    ax_rsi.text(0.005, 0.22, "RSI", transform=ax_rsi.transAxes, color="#94a3b8", fontsize=7.2, ha="left", va="center")
 
     for axis in (ax, ax_rsi):
         for sp in axis.spines.values():
             sp.set_visible(False)
 
     fig.text(0.865, 0.042, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.4, ha="left", va="center")
-    fig.text(
-        0.985,
-        0.018,
-        f"TRUE FLOW BOT | {tf_label}",
-        color="#94a3b8",
-        fontsize=7.0,
-        ha="right",
-        va="center",
-    )
+    fig.text(0.985, 0.018, "TRUE FLOW BOT | 1M CHART", color="#94a3b8", fontsize=7.0, ha="right", va="center")
 
     buf = BytesIO()
     buf.name = "chart.png"
@@ -449,10 +390,6 @@ def make_chart(
     plt.close(fig)
     buf.seek(0)
     return buf
-
-
-def fmt_price(price: float, decimals: int) -> str:
-    return b(f"{price:.{decimals}f}")
 
 
 def create_distant_limit_order(
@@ -515,9 +452,9 @@ def fmt_pending_signal_text(order: dict) -> str:
         f"💱 {b('PAIR NAME')} ▸ {b(order['pair'])}\n"
         f"⏳ {b('TIMEFRAME')} ▸ {b('1M')}\n"
         f"📊 {b('POSITION')} ▸ {b(order['side'])}\n"
-        f"📍 {b('ENTRY PRICE')} ▸ {fmt_price(float(order['entry_price']), dec)}\n"
-        f"🛑 {b('STOP LOSS')} ▸ {fmt_price(float(order['sl_price']), dec)}\n"
-        f"🎯 {b('PROFIT TARGET')} ▸ {fmt_price(float(order['tp_price']), dec)}\n"
+        f"📍 {b('ENTRY PRICE')} ▸ {b(_fmt_price(float(order['entry_price']), dec))}\n"
+        f"🛑 {b('STOP LOSS')} ▸ {b(_fmt_price(float(order['sl_price']), dec))}\n"
+        f"🎯 {b('PROFIT TARGET')} ▸ {b(_fmt_price(float(order['tp_price']), dec))}\n"
         f"⚖️ {b('RISK : REWARD')} ▸ {b('1:3')}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"📝 {b('NOTE')} ▸ {b('STRICT RISK MANAGEMENT IS ESSENTIAL; AVOID OVERTRADING AND EMOTIONAL ENTRIES')} ⚡"
@@ -537,22 +474,20 @@ def fmt_activated_text(order: dict) -> str:
     )
 
 
-def fmt_tp_hit_text(order: dict) -> str:
-    dec = int(order.get("decimals", 5))
+def fmt_tp_hit_text() -> str:
     return (
-        f"✅ {b('TAKE PROFIT HIT • TARGET ACHIEVED')} 🟢\n"
+        f"🎯 {b('TARGET ACHIEVED • PROFIT BOOKED')} 🟢\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💱 {b('PAIR NAME')} ▸ {b(order['pair'])}\n"
-        f"📊 {b('POSITION')} ▸ {b(order['side'])}\n"
-        f"📍 {b('ENTRY PRICE')} ▸ {fmt_price(float(order['entry_price']), dec)}\n"
-        f"🎯 {b('PROFIT TARGET')} ▸ {fmt_price(float(order['tp_price']), dec)}\n"
-        f"💰 {b('RESULT')} ▸ {b('PROFIT (TP HIT)')} ✅\n"
+        f"📡 {b('BOT STATUS')} ▸ {b('TP SMASHED')}\n"
+        f"💰 {b('RESULT')} ▸ {b('MASSIVE PROFIT LOCKED')}\n"
+        f"🎯 {b('ACCURACY')} ▸ {b('PRECISION EXECUTION')}\n"
+        f"🛡️ {b('SYSTEM')} ▸ {b('TRUE FLOW BOT')}\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-        f"💎 {b('TRUE FLOW BOT • DISCIPLINE PAYS')} ⚡"
+        f"📝 {b('NOTE')} ▸ {b('BOOK PROFITS & WAIT FOR NEXT SETUP')} ⚡"
     )
 
 
-def fmt_sl_hit_text(order: dict) -> str:
+def fmt_sl_hit_text() -> str:
     return (
         f"🛑 {b('STOP LOSS HIT • RISK PROTECTED')} 🔴\n"
         "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -618,23 +553,7 @@ async def run_loop(bot: Bot) -> None:
                 continue
 
             state["active_trade"] = order
-            save_state(state)
-
-            png_io = make_chart(
-                pair=order["pair"],
-                direction="CALL" if order["side"] == "LONG" else "PUT",
-                payout="1:3",
-                entry_time=now_hm,
-                candles=candles,
-                scale=float(order.get("scale", scale)),
-                badge_text="SIGNAL",
-                badge_color="#1d4ed8",
-                box_idx=None,
-                is_win=True,
-                entry_price=float(order["entry_price"]),
-                sl_price=float(order["sl_price"]),
-                tp_price=float(order["tp_price"]),
-            )
+            png_io = make_forex_chart(order, now_hm, candles, badge_text="SIGNAL", badge_color="#1d4ed8")
             await send_photo_safe(bot, CHANNEL_ID, fmt_pending_signal_text(order), png_io)
             await asyncio.sleep(10)
             continue
@@ -650,61 +569,19 @@ async def run_loop(bot: Bot) -> None:
                 state["active_trade"] = active
                 save_state(state)
 
-                png_io = make_chart(
-                    pair=active["pair"],
-                    direction="CALL" if active["side"] == "LONG" else "PUT",
-                    payout="1:3",
-                    entry_time=now_hm,
-                    candles=candles,
-                    scale=scale,
-                    badge_text="LIVE",
-                    badge_color="#1d4ed8",
-                    box_idx=len(candles) - 1,
-                    is_win=True,
-                    entry_price=float(active["entry_price"]),
-                    sl_price=float(active["sl_price"]),
-                    tp_price=float(active["tp_price"]),
-                )
+                png_io = make_forex_chart(active, now_hm, candles, badge_text="SIGNAL", badge_color="#1d4ed8")
                 await send_photo_safe(bot, CHANNEL_ID, fmt_activated_text(active), png_io)
 
                 hit = check_tp_or_sl(active, last_c)
                 if hit == "TP":
-                    res_io = make_chart(
-                        pair=active["pair"],
-                        direction="CALL" if active["side"] == "LONG" else "PUT",
-                        payout="1:3",
-                        entry_time=now_hm,
-                        candles=candles,
-                        scale=scale,
-                        badge_text="PROFIT",
-                        badge_color="#15803d",
-                        box_idx=len(candles) - 1,
-                        is_win=True,
-                        entry_price=float(active["entry_price"]),
-                        sl_price=float(active["sl_price"]),
-                        tp_price=float(active["tp_price"]),
-                    )
-                    await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_io)
+                    res_io = make_forex_chart(active, now_hm, candles, badge_text="PROFIT", badge_color="#16a34a")
+                    await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(), res_io)
                     state["history"].append({**active, "result": "TP"})
                     state["active_trade"] = None
                     save_state(state)
                 elif hit == "SL":
-                    res_io = make_chart(
-                        pair=active["pair"],
-                        direction="CALL" if active["side"] == "LONG" else "PUT",
-                        payout="1:3",
-                        entry_time=now_hm,
-                        candles=candles,
-                        scale=scale,
-                        badge_text="LOSS",
-                        badge_color="#b91c1c",
-                        box_idx=len(candles) - 1,
-                        is_win=False,
-                        entry_price=float(active["entry_price"]),
-                        sl_price=float(active["sl_price"]),
-                        tp_price=float(active["tp_price"]),
-                    )
-                    await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_io)
+                    res_io = make_forex_chart(active, now_hm, candles, badge_text="LOSS", badge_color="#b91c1c")
+                    await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(), res_io)
                     state["history"].append({**active, "result": "SL"})
                     state["active_trade"] = None
                     save_state(state)
@@ -712,42 +589,14 @@ async def run_loop(bot: Bot) -> None:
         elif active["status"] == "ACTIVE":
             hit = check_tp_or_sl(active, last_c)
             if hit == "TP":
-                res_io = make_chart(
-                    pair=active["pair"],
-                    direction="CALL" if active["side"] == "LONG" else "PUT",
-                    payout="1:3",
-                    entry_time=now_hm,
-                    candles=candles,
-                    scale=scale,
-                    badge_text="PROFIT",
-                    badge_color="#15803d",
-                    box_idx=len(candles) - 1,
-                    is_win=True,
-                    entry_price=float(active["entry_price"]),
-                    sl_price=float(active["sl_price"]),
-                    tp_price=float(active["tp_price"]),
-                )
-                await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_io)
+                res_io = make_forex_chart(active, now_hm, candles, badge_text="PROFIT", badge_color="#16a34a")
+                await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(), res_io)
                 state["history"].append({**active, "result": "TP"})
                 state["active_trade"] = None
                 save_state(state)
             elif hit == "SL":
-                res_io = make_chart(
-                    pair=active["pair"],
-                    direction="CALL" if active["side"] == "LONG" else "PUT",
-                    payout="1:3",
-                    entry_time=now_hm,
-                    candles=candles,
-                    scale=scale,
-                    badge_text="LOSS",
-                    badge_color="#b91c1c",
-                    box_idx=len(candles) - 1,
-                    is_win=False,
-                    entry_price=float(active["entry_price"]),
-                    sl_price=float(active["sl_price"]),
-                    tp_price=float(active["tp_price"]),
-                )
-                await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_io)
+                res_io = make_forex_chart(active, now_hm, candles, badge_text="LOSS", badge_color="#b91c1c")
+                await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(), res_io)
                 state["history"].append({**active, "result": "SL"})
                 state["active_trade"] = None
                 save_state(state)
