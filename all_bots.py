@@ -23,7 +23,7 @@ BOT_CONFIGS = [
     },
     {
         "name": "future_bot",
-        "module": "futurebot",
+        "module": "futuresignalbot",
         "token_envs": ["FUTURE_BOT_TOKEN", "BOT_TOKEN"],
         "channel_envs": ["FUTURE_SIGNAL_BOT_CHANNEL_ID", "FUTURE_CHANNEL_ID", "CHANNEL_ID"],
         "channel_attr": "CHANNEL_ID",
