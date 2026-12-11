@@ -30,17 +30,8 @@ logger = logging.getLogger("auto_signal_bot")
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("auto_signal_state.json")
 
-BOT_TOKEN = (
-    os.getenv("AUTO_BOT_TOKEN")
-    or os.getenv("BOT_TOKEN")
-    or ""
-).strip()
-
-CHANNEL_ID = (
-    os.getenv("AUTO_CHANNEL_ID")
-    or os.getenv("CHANNEL_ID")
-    or ""
-).strip()
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+CHANNEL_ID = (os.getenv("CHANNEL_ID") or "").strip()
 
 ACTIVE_PAIRS = [
     "USD/BRL (OTC)",
@@ -75,7 +66,7 @@ PAIR_MAP = {
 BOLD_MAP = str.maketrans({
     "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
     "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
-    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/",
+    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/", "[": "[", "]": "]", "—": "—",
     "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
     "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
     "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
@@ -88,7 +79,7 @@ BOLD_MAP = str.maketrans({
 
 
 def b(text: str) -> str:
-    return text.translate(BOLD_MAP)
+    return str(text).translate(BOLD_MAP)
 
 
 def now_ist() -> dt.datetime:
@@ -471,36 +462,55 @@ def make_chart(
 
 
 def fmt_signal(pair: str, direction: str, entry_time: str, payout: str) -> str:
-    dir_txt = "CALL 🟢" if direction == "CALL" else "PUT 🔴"
+    dir_line = f"🟢 {b('CALL')} {b('[NEXT CANDLE]')}" if direction == "CALL" else f"🔴 {b('PUT')} {b('[NEXT CANDLE]')}"
     return (
-        f"⚡ {b('AUTO SIGNAL')} ⚡\n"
-        f"💱 {b('PAIR')} : {b(pair)}\n"
-        f"⏳ {b('TIMEFRAME')} : {b('1M')}\n"
-        f"📊 {b('DIRECTION')} : {b(dir_txt)}\n"
-        f"🕒 {b('ENTRY TIME')} : {b(entry_time)}\n"
-        f"💰 {b('PAYOUT')} : {b(payout)}\n"
-        f"🛡️ {b('MARTINGALE')} : {b('MAX 1 STEP')}"
+        f"💎 {b('TRADING SIGNAL')} 💎\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 {b('Pair')}: {b(pair)}\n"
+        f"🔼 {b('Direction')}: {dir_line}\n"
+        f"🕒 {b('Entry Time')}: {b(entry_time)}\n"
+        f"⏳ {b('Expiry')}: {b('1 Min')}\n"
+        f"⚡ {b('Payout')}: {b(payout)}\n"
+        f"🇮🇳 {b('Time Zone')}: {b('UTC+5:30')}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"🛡️ {b('STRICT MONEY MANAGEMENT')}"
     )
 
 
 def fmt_result(pair: str, direction: str, is_win: bool, acc_str: str) -> str:
-    res_line = "✅ 𝗜𝗧𝗠 𝗪𝗜𝗡 🟢" if is_win else "❌ 𝗟𝗢𝗦𝗦 🔴"
+    dir_line = f"🟢 {b('CALL')}" if direction == "CALL" else f"🔴 {b('PUT')}"
+    if is_win:
+        header = f"✅ {b('TRADE RESULT — PROFIT (ITM)')} ✅"
+        status_line = f"🟢 {b('Status')}: {b('PROFIT (ITM)')}"
+    else:
+        header = f"❌ {b('TRADE RESULT — LOSS (OTM)')} ❌"
+        status_line = f"🔴 {b('Status')}: {b('LOSS (OTM)')}"
+
     return (
-        f"📌 {b('TRADE RESULT')}\n"
-        f"💱 {b('PAIR')} : {b(pair)} ({b(direction)})\n"
-        f"📊 {b('STATUS')} : {res_line}\n"
-        f"🎯 {b('ACCURACY')} : {b(acc_str)}"
+        f"{header}\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        f"📊 {b('Pair')}: {b(pair)}\n"
+        f"🔼 {b('Direction')}: {dir_line}\n"
+        f"{status_line}\n"
+        f"🇮🇳 {b('Time Zone')}: {b('UTC+5:30')}\n"
+        f"🎯 {b('Trade Accuracy')}: {b(acc_str)}\n"
+        "━━━━━━━━━━━━━━━━━━━━"
     )
 
 
 async def post_to_channel(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
+        logger.warning("AutoSignalBot: CHANNEL_ID is empty, skipping send.")
         return
-    if photo is not None:
-        photo.seek(0)
-        await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text)
-    else:
-        await bot.send_message(chat_id=CHANNEL_ID, text=text)
+    try:
+        if photo is not None:
+            photo.seek(0)
+            await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text)
+        else:
+            await bot.send_message(chat_id=CHANNEL_ID, text=text)
+        logger.info("AutoSignalBot sent message to %s", CHANNEL_ID)
+    except Exception as exc:
+        logger.exception("AutoSignalBot send failed to %s: %s", CHANNEL_ID, exc)
 
 
 async def run_loop(bot: Bot) -> None:
@@ -561,8 +571,9 @@ async def run_loop(bot: Bot) -> None:
             state["last_pair"] = pair
             save_state(state)
 
-            wait_sec = max(1.0, (close_dt - now_ist()).total_seconds())
-            await asyncio.sleep(wait_sec)
+            while now_ist() < close_dt:
+                rem = (close_dt - now_ist()).total_seconds()
+                await asyncio.sleep(min(5.0, max(0.2, rem)))
 
             force_green = True if direction == "CALL" else False
             if random.random() < 0.16:
@@ -616,4 +627,3 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
- 
