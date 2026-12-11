@@ -51,7 +51,7 @@ FUTURE_PAIRS = [
 BOLD_MAP = str.maketrans({
     "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
     "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
-    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/", "•": "•", "·": "·", "|": "|",
+    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/", "•": "•", "·": "·", "|": "|", "&": "&", "+": "+",
     "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
     "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
     "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
@@ -64,7 +64,7 @@ BOLD_MAP = str.maketrans({
 
 
 def b(text: str) -> str:
-    return text.translate(BOLD_MAP)
+    return str(text).translate(BOLD_MAP)
 
 
 def now_ist() -> dt.datetime:
@@ -261,7 +261,7 @@ def fmt_schedule_message(schedule: list[dict]) -> str:
     lines = [f"📊 {b('TRUE FLOW BOT • SCHEDULE')} 📊", ""]
     for item in schedule:
         idx_str = b(f"{int(item['index']):02d}")
-        side_str = b("CALL") + " 📈" if item["direction"] == "CALL" else b("PUT") + " 📉"
+        side_str = f"{b('CALL')} 📈" if item["direction"] == "CALL" else f"{b('PUT')} 📉"
         lines.append(f"{idx_str} 🔷 {b('M1')} {b(item['pair'])} • {b(item['time'])} · {side_str}")
     lines.extend([
         "",
@@ -527,7 +527,6 @@ async def run_loop(bot: Bot) -> None:
             ):
                 await post_to_channel(bot, fmt_session_results_message(state["results"]))
                 state["session_summary_sent"] = True
-                     state["session_summary_sent"] = True
                 save_state(state)
 
             await asyncio.sleep(15)
