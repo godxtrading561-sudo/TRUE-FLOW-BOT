@@ -205,6 +205,43 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
+def pick_high_confluence_side(candles: list[tuple[float, float, float, float]], scale: float) -> str | None:
+    if len(candles) < 14:
+        return None
+    closes = [c[3] for c in candles]
+    sma_fast = sum(closes[-5:]) / 5.0
+    sma_slow = sum(closes[-12:]) / 12.0
+    _, rsi_val = _calc_rsi_series(closes, 14)
+
+    last_3 = candles[-3:]
+    bull_count = sum(1 for o, _, _, c in last_3 if c > o)
+    bear_count = sum(1 for o, _, _, c in last_3 if c < o)
+
+    o_last, h_last, l_last, c_last = candles[-1]
+    body_last = abs(c_last - o_last)
+    range_last = max(h_last - l_last, 1e-9)
+    body_ratio = body_last / range_last
+
+    long_score = (
+        (1 if sma_fast > sma_slow else 0)
+        + (1 if rsi_val >= 52 else 0)
+        + (1 if bull_count >= 2 else 0)
+        + (1 if body_ratio >= 0.38 and body_last >= scale * 0.20 else 0)
+    )
+    short_score = (
+        (1 if sma_fast < sma_slow else 0)
+        + (1 if rsi_val <= 48 else 0)
+        + (1 if bear_count >= 2 else 0)
+        + (1 if body_ratio >= 0.38 and body_last >= scale * 0.20 else 0)
+    )
+
+    if long_score >= 3 and long_score > short_score:
+        return "LONG"
+    if short_score >= 3 and short_score > long_score:
+        return "SHORT"
+    return None
+
+
 def _fmt_price(val: float, decimals: int) -> str:
     return f"{val:.{decimals}f}"
 
@@ -266,16 +303,7 @@ def make_forex_chart(
     )
     fig.patches.append(badge_patch)
     if badge_text:
-        fig.text(
-            0.8865,
-            0.9345,
-            badge_text,
-            color="#ffffff",
-            fontsize=7.8,
-            fontweight="bold",
-            ha="center",
-            va="center",
-        )
+        fig.text(0.8865, 0.9345, badge_text, color="#ffffff", fontsize=7.8, fontweight="bold", ha="center", va="center")
 
     lows = [c[2] for c in candles]
     highs = [c[1] for c in candles]
@@ -293,13 +321,8 @@ def make_forex_chart(
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, n - 0.5)
 
-    # Shaded SL & TP position zone on right side like reference chart
-    if side == "SHORT":
-        sl_bot, sl_top = min(entry_p, sl_p), max(entry_p, sl_p)
-        tp_bot, tp_top = min(entry_p, tp_p), max(entry_p, tp_p)
-    else:
-        tp_bot, tp_top = min(entry_p, tp_p), max(entry_p, tp_p)
-        sl_bot, sl_top = min(entry_p, sl_p), max(entry_p, sl_p)
+    sl_bot, sl_top = min(entry_p, sl_p), max(entry_p, sl_p)
+    tp_bot, tp_top = min(entry_p, tp_p), max(entry_p, tp_p)
 
     ax.add_patch(Rectangle((zone_start, sl_bot), zone_w, max(sl_top - sl_bot, 1e-9), facecolor="#7f1d1d", alpha=0.55, edgecolor="none", zorder=1))
     ax.add_patch(Rectangle((zone_start, tp_bot), zone_w, max(tp_top - tp_bot, 1e-9), facecolor="#14532d", alpha=0.55, edgecolor="none", zorder=1))
@@ -309,10 +332,8 @@ def make_forex_chart(
     ax.hlines(tp_p, zone_start, n - 0.5, colors="#22c55e", linewidth=1.6, zorder=4)
 
     xs = list(range(n))
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=5)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=5)
+    ax.plot(xs, _sma(closes, 5), color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=5)
+    ax.plot(xs, _sma(closes, 12), color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=5)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
@@ -320,15 +341,7 @@ def make_forex_chart(
         ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
         body_h = max(abs(c - o), raw_span * 0.025)
         ax.add_patch(
-            Rectangle(
-                (idx - 0.28, min(o, c)),
-                0.56,
-                body_h,
-                facecolor=col,
-                edgecolor=col,
-                linewidth=0.85,
-                zorder=3,
-            )
+            Rectangle((idx - 0.28, min(o, c)), 0.56, body_h, facecolor=col, edgecolor=col, linewidth=0.85, zorder=3)
         )
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
@@ -339,7 +352,6 @@ def make_forex_chart(
     ax.tick_params(axis="x", which="both", bottom=False, top=False, labelbottom=False)
     ax.axhline(y_min, color="#334155", linewidth=0.8)
 
-    # Highlight SL, Entry, TP price badges on right axis
     trans_y = ax.get_yaxis_transform()
     ax.text(1.005, sl_p, f" {_fmt_price(sl_p, decimals)} ", transform=trans_y, color="#ffffff", fontsize=7.2, fontweight="bold", va="center", ha="left", bbox=dict(boxstyle="round,pad=0.18", facecolor="#dc2626", edgecolor="none"), clip_on=False)
     ax.text(1.005, entry_p, f" {_fmt_price(entry_p, decimals)} ", transform=trans_y, color="#0f172a", fontsize=7.2, fontweight="bold", va="center", ha="left", bbox=dict(boxstyle="round,pad=0.18", facecolor="#e2e8f0", edgecolor="none"), clip_on=False)
@@ -350,31 +362,16 @@ def make_forex_chart(
     ax_rsi.axhline(0.0, color="#334155", linewidth=0.8)
     for idx, r_val in enumerate(rsi_series):
         r_col = "#16a34a" if r_val >= 50.0 else "#ef4444"
-        ax_rsi.add_patch(
-            Rectangle(
-                (idx - 0.36, 0.0),
-                0.72,
-                r_val,
-                facecolor=r_col,
-                edgecolor="none",
-                alpha=0.95,
-            )
-        )
+        ax_rsi.add_patch(Rectangle((idx - 0.36, 0.0), 0.72, r_val, facecolor=r_col, edgecolor="none", alpha=0.95))
 
     tick_indices = list(range(0, n, 3))
     now_clock = dt.datetime.strptime(entry_time, "%H:%M")
-    tick_labels = []
-    for idx in tick_indices:
-        offset_min = idx - (n - 1)
-        dt_lbl = now_clock + dt.timedelta(minutes=offset_min)
-        tick_labels.append(dt_lbl.strftime("%H:%M"))
-
+    tick_labels = [(now_clock + dt.timedelta(minutes=idx - (n - 1))).strftime("%H:%M") for idx in tick_indices]
     ax_rsi.set_xticks(tick_indices)
     ax_rsi.set_xticklabels(tick_labels, color="#94a3b8", fontsize=7.4)
     ax_rsi.tick_params(axis="x", length=0, pad=5)
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
-
     ax_rsi.text(0.005, 0.22, "RSI", transform=ax_rsi.transAxes, color="#94a3b8", fontsize=7.2, ha="left", va="center")
 
     for axis in (ax, ax_rsi):
@@ -399,50 +396,43 @@ def create_distant_limit_order(
     scale: float,
     candles: list[tuple[float, float, float, float]],
 ) -> dict | None:
+    side = pick_high_confluence_side(candles, scale)
+    if not side:
+        return None
+
     cur_price = candles[-1][3]
     highs = [c[1] for c in candles[-25:]]
     lows = [c[2] for c in candles[-25:]]
 
     rng = max(max(highs) - min(lows), scale * 3.0)
-    pullback_dist = max(rng * 0.16, scale * 1.4)
+    pullback_dist = max(rng * 0.14, scale * 1.2)
     sl_dist = max(rng * 0.14, scale * 1.2)
     tp_dist = sl_dist * 3.0
 
-    mid = (max(highs) + min(lows)) / 2.0
-    if cur_price >= mid:
+    if side == "LONG":
         entry_price = round(cur_price - pullback_dist, decimals)
         sl_price = round(entry_price - sl_dist, decimals)
         tp_price = round(entry_price + tp_dist, decimals)
         if entry_price >= cur_price or sl_price >= entry_price or tp_price <= entry_price:
             return None
-        return {
-            "pair": pair_name,
-            "ticker": ticker,
-            "decimals": decimals,
-            "scale": scale,
-            "side": "LONG",
-            "entry_price": entry_price,
-            "sl_price": sl_price,
-            "tp_price": tp_price,
-            "status": "PENDING",
-        }
     else:
         entry_price = round(cur_price + pullback_dist, decimals)
         sl_price = round(entry_price + sl_dist, decimals)
         tp_price = round(entry_price - tp_dist, decimals)
         if entry_price <= cur_price or sl_price <= entry_price or tp_price >= entry_price:
             return None
-        return {
-            "pair": pair_name,
-            "ticker": ticker,
-            "decimals": decimals,
-            "scale": scale,
-            "side": "SHORT",
-            "entry_price": entry_price,
-            "sl_price": sl_price,
-            "tp_price": tp_price,
-            "status": "PENDING",
-        }
+
+    return {
+        "pair": pair_name,
+        "ticker": ticker,
+        "decimals": decimals,
+        "scale": scale,
+        "side": side,
+        "entry_price": entry_price,
+        "sl_price": sl_price,
+        "tp_price": tp_price,
+        "status": "PENDING",
+    }
 
 
 def fmt_pending_signal_text(order: dict) -> str:
@@ -553,6 +543,8 @@ async def run_loop(bot: Bot) -> None:
                 continue
 
             state["active_trade"] = order
+            save_state(state)
+
             png_io = make_forex_chart(order, now_hm, candles, badge_text="SIGNAL", badge_color="#1d4ed8")
             await send_photo_safe(bot, CHANNEL_ID, fmt_pending_signal_text(order), png_io)
             await asyncio.sleep(10)
