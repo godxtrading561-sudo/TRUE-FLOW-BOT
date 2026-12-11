@@ -48,6 +48,24 @@ FUTURE_PAIRS = [
     ("EURUSD", "EURUSD=X", 0.00018),
 ]
 
+BOLD_MAP = str.maketrans({
+    "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
+    "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
+    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/", "•": "•", "·": "·", "|": "|",
+    "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
+    "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
+    "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
+    "V": "𝗩", "W": "𝗪", "X": "𝗫", "Y": "𝗬", "Z": "𝗭",
+    "a": "𝗮", "b": "𝗯", "c": "𝗰", "d": "𝗱", "e": "𝗲", "f": "𝗳", "g": "𝗴",
+    "h": "𝗵", "i": "𝗶", "j": "𝗷", "k": "𝗸", "l": "𝗹", "m": "𝗺", "n": "𝗻",
+    "o": "𝗼", "p": "𝗽", "q": "𝗾", "r": "𝗿", "s": "𝘀", "t": "𝘁", "u": "𝘂",
+    "v": "𝘃", "w": "𝘄", "x": "𝘅", "y": "𝘆", "z": "𝘇",
+})
+
+
+def b(text: str) -> str:
+    return text.translate(BOLD_MAP)
+
 
 def now_ist() -> dt.datetime:
     return dt.datetime.now(IST)
@@ -240,28 +258,28 @@ def generate_session_schedule(start_dt: dt.datetime, count: int = 20) -> list[di
 
 
 def fmt_schedule_message(schedule: list[dict]) -> str:
-    lines = ["📊 TRUE FLOW BOT • SCHEDULE 📊", ""]
+    lines = [f"📊 {b('TRUE FLOW BOT • SCHEDULE')} 📊", ""]
     for item in schedule:
-        idx_str = f"{int(item['index']):02d}"
-        side_str = "CALL 📈" if item["direction"] == "CALL" else "PUT 📉"
-        lines.append(f"{idx_str} 🔷 M1 {item['pair']} • {item['time']} · {side_str}")
+        idx_str = b(f"{int(item['index']):02d}")
+        side_str = b("CALL") + " 📈" if item["direction"] == "CALL" else b("PUT") + " 📉"
+        lines.append(f"{idx_str} 🔷 {b('M1')} {b(item['pair'])} • {b(item['time'])} · {side_str}")
     lines.extend([
         "",
-        "🌐 Timezone : UTC+5:30 IST 🇮🇳",
-        "⏳ Timeframe : 1M 🕯️ | 🔄 MTG : 1 Step",
-        "💎 Safety entry & 77%+ payout only",
-        "🔥 TRUE FLOW BOT • OFFICIAL ✨",
+        f"🌐 {b('Timezone')} : {b('UTC+5:30 IST')} 🇮🇳",
+        f"⏳ {b('Timeframe')} : {b('1M')} 🕯️ | 🔄 {b('MTG')} : {b('1 Step')}",
+        f"💎 {b('Safety entry & 77%+ payout only')}",
+        f"🔥 {b('TRUE FLOW BOT • OFFICIAL')} ✨",
     ])
     return "\n".join(lines)
 
 
 def fmt_slot_result_caption(pair: str, slot_time: str, is_win: bool) -> str:
-    status = "PROFIT 🟢" if is_win else "LOSS 🔴"
-    return f"🔥 M1 {pair} | {slot_time} | {status}"
+    status = f"{b('PROFIT')} 🟢" if is_win else f"{b('LOSS')} 🔴"
+    return f"🔥 {b('M1')} {b(pair)} | {b(slot_time)} | {status}"
 
 
 def fmt_session_results_message(results: list[dict]) -> str:
-    lines = ["🔥 TRUE FLOW BOT • SESSION RESULTS 📊", ""]
+    lines = [f"🔥 {b('TRUE FLOW BOT • SESSION RESULTS')} 📊", ""]
     wins = 0
     losses = 0
     loss_slots = []
@@ -269,24 +287,24 @@ def fmt_session_results_message(results: list[dict]) -> str:
         is_win = bool(r.get("is_win"))
         if is_win:
             wins += 1
-            mark = "WIN ✅"
+            mark = f"{b('WIN')} ✅"
         else:
             losses += 1
-            mark = "LOSS ❌"
+            mark = f"{b('LOSS')} ❌"
             loss_slots.append(str(r.get("time", "")))
-        lines.append(f"{i:02d} 🔷 M1 {r['pair']} • {r['time']} · {mark}")
+        lines.append(f"{b(f'{i:02d}')} 🔷 {b('M1')} {b(r['pair'])} • {b(r['time'])} · {mark}")
 
     total = wins + losses
     acc = (wins / total * 100.0) if total > 0 else 0.0
-    loss_slots_str = ", ".join(loss_slots) if loss_slots else "None"
+    loss_slots_str = b(", ".join(loss_slots)) if loss_slots else b("None")
 
     lines.extend([
         "",
-        f"✅ WINS : {wins:02d}",
-        f"❌ LOSSES : {losses:02d}",
-        f"🎯 ACCURACY : {acc:.2f}%",
-        f"⚠️ LOSS SLOTS : {loss_slots_str}",
-        "🔥 TRUE FLOW BOT • OFFICIAL ✨",
+        f"✅ {b('WINS')} : {b(f'{wins:02d}')}",
+        f"❌ {b('LOSSES')} : {b(f'{losses:02d}')}",
+        f"🎯 {b('ACCURACY')} : {b(f'{acc:.2f}%')}",
+        f"⚠️ {b('LOSS SLOTS')} : {loss_slots_str}",
+        f"🔥 {b('TRUE FLOW BOT • OFFICIAL')} ✨",
     ])
     return "\n".join(lines)
 
@@ -509,6 +527,7 @@ async def run_loop(bot: Bot) -> None:
             ):
                 await post_to_channel(bot, fmt_session_results_message(state["results"]))
                 state["session_summary_sent"] = True
+                     state["session_summary_sent"] = True
                 save_state(state)
 
             await asyncio.sleep(15)
