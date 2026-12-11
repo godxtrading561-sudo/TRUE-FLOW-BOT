@@ -1,488 +1,485 @@
 import asyncio
+import datetime as dt
 import io
 import json
 import logging
 import os
-import random
-import signal
-from datetime import datetime
 from pathlib import Path
-from typing import Optional
 from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Rectangle
+import matplotlib.patches as patches
+import numpy as np
+import yfinance as yf
 from telegram import Bot
-from telegram.constants import ParseMode
 from telegram.request import HTTPXRequest
-
-try:
-    import yfinance as yf
-except Exception:
-    yf = None
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-logger = logging.getLogger("forexbot")
+logger = logging.getLogger("forex_bot")
 
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("forex_bot_state.json")
 
 BOT_TOKEN = (
-    os.getenv("FOREX_BOT_TOKEN", "").strip()
-    or os.getenv("BOT_TOKEN", "").strip()
-)
+    os.getenv("FOREX_BOT_TOKEN")
+    or os.getenv("BOT_TOKEN")
+    or ""
+).strip()
+
 CHANNEL_ID = (
-    os.getenv("FOREX_CHANNEL_ID", "").strip()
-    or os.getenv("CHANNEL_ID", "").strip()
-)
+    os.getenv("FOREX_CHANNEL_ID")
+    or os.getenv("CHANNEL_ID")
+    or ""
+).strip()
 
-SCAN_INTERVAL_SEC = 15
-MONITOR_INTERVAL_SEC = 10
-
-PAIRS = [
-    ("EUR/USD", 1.08450, 0.00010, "EURUSD=X"),
-    ("GBP/USD", 1.26320, 0.00010, "GBPUSD=X"),
-    ("USD/JPY", 154.650, 0.01000, "JPY=X"),
-    ("USD/CHF", 0.88420, 0.00010, "CHF=X"),
-    ("AUD/USD", 0.65480, 0.00010, "AUDUSD=X"),
-    ("USD/CAD", 1.36840, 0.00010, "CAD=X"),
-    ("EUR/JPY", 167.250, 0.01000, "EURJPY=X"),
-    ("GBP/JPY", 195.420, 0.01000, "GBPJPY=X"),
+FOREX_PAIRS = [
+    ("USD/JPY", "USDJPY=X", 3),
+    ("EUR/USD", "EURUSD=X", 5),
+    ("GBP/USD", "GBPUSD=X", 5),
+    ("EUR/JPY", "EURJPY=X", 3),
+    ("GBP/JPY", "GBPJPY=X", 3),
+    ("AUD/USD", "AUDUSD=X", 5),
 ]
 
-
-def ticker_it(s: str) -> str:
-    out = []
-    for ch in str(s):
-        code = ord(ch)
-        if 65 <= code <= 90:
-            out.append(chr(0x1D5D4 + (code - 65)))
-        elif 97 <= code <= 122:
-            out.append(chr(0x1D5EE + (code - 97)))
-        elif 48 <= code <= 57:
-            out.append(chr(0x1D7EC + (code - 48)))
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def fmt_price(val: float, scale: float) -> str:
-    if scale >= 1.0:
-        return f"{val:.2f}"
-    if scale >= 0.01:
-        return f"{val:.3f}"
-    return f"{val:.5f}"
+BOLD_MAP = str.maketrans({
+    "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
+    "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
+    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/",
+    "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
+    "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
+    "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
+    "V": "𝗩", "W": "𝗪", "X": "𝗫", "Y": "𝗬", "Z": "𝗭",
+    "a": "𝗮", "b": "𝗯", "c": "𝗰", "d": "𝗱", "e": "𝗲", "f": "𝗳", "g": "𝗴",
+    "h": "𝗵", "i": "𝗶", "j": "𝗷", "k": "𝗸", "l": "𝗹", "m": "𝗺", "n": "𝗻",
+    "o": "𝗼", "p": "𝗽", "q": "𝗾", "r": "𝗿", "s": "𝘀", "t": "𝘁", "u": "𝘂",
+    "v": "𝘃", "w": "𝘄", "x": "𝘅", "y": "𝘆", "z": "𝘇",
+})
 
 
-def stitch_candles_clean(
-    raw: list[tuple[float, float, float, float]],
-    scale: float,
-) -> list[tuple[float, float, float, float]]:
-    if not raw:
-        return []
-    out = [raw[0]]
-    for idx in range(1, len(raw)):
-        prev_c = out[-1][3]
-        _, h, l, c = raw[idx]
-        o = prev_c
-        high_p = max(h, o, c)
-        low_p = min(l, o, c)
-        if high_p == low_p:
-            high_p += scale * 0.1
-        out.append((o, high_p, low_p, c))
-    return out
-
-
-def fetch_yf_candles(ticker: str, scale: float, count: int = 40, interval: str = "5m"):
-    if yf is None:
-        return None
-    try:
-        df = yf.download(
-            tickers=ticker,
-            period="2d",
-            interval=interval,
-            progress=False,
-            auto_adjust=False,
-            threads=False,
-        )
-        if df is None or df.empty:
-            return None
-        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-            df.columns = df.columns.get_level_values(0)
-        if not set(["Open", "High", "Low", "Close"]).issubset(df.columns):
-            return None
-        df = df.dropna(subset=["Open", "High", "Low", "Close"])
-        if len(df) < 25:
-            return None
-        raw = []
-        for _, row in df.tail(count).iterrows():
-            o, h, l, c = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
-            if h >= max(o, c) and l <= min(o, c):
-                raw.append((o, h, l, c))
-        if len(raw) >= 25:
-            return stitch_candles_clean(raw, scale)
-    except Exception as exc:
-        logger.warning("yfinance error (%s): %s", ticker, exc)
-    return None
-
-
-def ema_values(vals: list[float], period: int) -> list[float]:
-    if not vals:
-        return []
-    k = 2.0 / (period + 1.0)
-    out = [vals[0]]
-    for val in vals[1:]:
-        out.append(val * k + out[-1] * (1.0 - k))
-    return out
-
-
-def rsi_values(closes: list[float], period: int = 14) -> list[float]:
-    if len(closes) < 2:
-        return [50.0] * len(closes)
-    deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    gains = [max(d, 0.0) for d in deltas]
-    losses = [max(-d, 0.0) for d in deltas]
-    out = [50.0]
-    for i in range(len(deltas)):
-        start = max(0, i - period + 1)
-        avg_g = sum(gains[start : i + 1]) / (i - start + 1)
-        avg_l = sum(losses[start : i + 1]) / (i - start + 1)
-        if avg_l == 0:
-            rsi = 100.0 if avg_g > 0 else 50.0
-        else:
-            rs = avg_g / avg_l
-            rsi = 100.0 - (100.0 / (1.0 + rs))
-        out.append(rsi)
-    return out
-
-
-def find_forex_setup(last_pair: str = "") -> Optional[dict]:
-    pool = [p for p in PAIRS if p[0] != last_pair]
-    random.shuffle(pool)
-
-    # M5 timeframe + 1:2 RR avoids noisy M1 1:3 stop-outs
-    tf = "M5"
-    yf_interval = "5m"
-
-    for pair, _, scale, ticker in pool:
-        candles = fetch_yf_candles(ticker, scale, count=40, interval=yf_interval)
-        if not candles or len(candles) < 25:
-            continue
-
-        closes = [c[3] for c in candles]
-        ema_9 = ema_values(closes, 9)
-        ema_21 = ema_values(closes, 21)
-        ema_50 = ema_values(closes, 50)
-        rsi_val = rsi_values(closes, 14)
-
-        last_o, _, _, last_c = candles[-1]
-        prev_o, _, _, prev_c = candles[-2]
-
-        recent_high = max(c[1] for c in candles[-12:])
-        recent_low = min(c[2] for c in candles[-12:])
-        if (recent_high - recent_low) < scale * 4:
-            continue
-
-        avg_range = sum(c[1] - c[2] for c in candles[-14:]) / 14.0
-        risk = max(avg_range * 1.35, scale * 5.0)
-        reward = risk * 2.0
-
-        # LONG setup
-        if ema_9[-1] > ema_21[-1] > ema_50[-1] and 48.0 <= rsi_val[-1] <= 65.0:
-            if last_c > last_o and prev_c <= prev_o and last_c > prev_c:
-                entry = round(last_c, 5 if scale < 0.01 else 3)
-                sl = round(entry - risk, 5 if scale < 0.01 else 3)
-                tp = round(entry + reward, 5 if scale < 0.01 else 3)
-                return {
-                    "pair": pair,
-                    "ticker": ticker,
-                    "timeframe": tf,
-                    "side": "LONG",
-                    "entry": entry,
-                    "sl": sl,
-                    "tp": tp,
-                    "rr": "1:2",
-                    "scale": scale,
-                    "opened_at": datetime.now(IST).strftime("%H:%M"),
-                    "candles": candles,
-                }
-
-        # SHORT setup
-        if ema_9[-1] < ema_21[-1] < ema_50[-1] and 35.0 <= rsi_val[-1] <= 52.0:
-            if last_c < last_o and prev_c >= prev_o and last_c < prev_c:
-                entry = round(last_c, 5 if scale < 0.01 else 3)
-                sl = round(entry + risk, 5 if scale < 0.01 else 3)
-                tp = round(entry - reward, 5 if scale < 0.01 else 3)
-                return {
-                    "pair": pair,
-                    "ticker": ticker,
-                    "timeframe": tf,
-                    "side": "SHORT",
-                    "entry": entry,
-                    "sl": sl,
-                    "tp": tp,
-                    "rr": "1:2",
-                    "scale": scale,
-                    "opened_at": datetime.now(IST).strftime("%H:%M"),
-                    "candles": candles,
-                }
-
-    return None
-
-
-def make_forex_chart(trade: dict, stage: str = "signal", live_candles: Optional[list] = None) -> bytes:
-    candles = list(live_candles or trade["candles"])
-    scale = trade["scale"]
-    side = trade["side"]
-    entry = trade["entry"]
-    sl = trade["sl"]
-    tp = trade["tp"]
-    pair = trade["pair"]
-    tf = trade["timeframe"]
-
-    bg_color = "#08090c"
-    fig = plt.figure(figsize=(10.0, 5.2), dpi=160, facecolor=bg_color)
-    gs = fig.add_gridspec(2, 1, height_ratios=[4.3, 1.15], hspace=0.06)
-    ax = fig.add_subplot(gs[0], facecolor=bg_color)
-    ax_rsi = fig.add_subplot(gs[1], facecolor=bg_color)
-
-    clean_pair = pair.replace("/", "")
-    ax.text(0.015, 0.955, clean_pair, transform=ax.transAxes, color="#f1f5f9", fontsize=12, fontweight="bold", va="top")
-    ax.text(
-        0.015,
-        0.885,
-        f"{clean_pair} | {tf} | {side} | Entry {fmt_price(entry, scale)} | SL {fmt_price(sl, scale)} | TP {fmt_price(tp, scale)}",
-        transform=ax.transAxes,
-        color="#94a3b8",
-        fontsize=8.0,
-        va="top",
-    )
-
-    badge_map = {
-        "signal": ("SIGNAL", "#1d4ed8"),
-        "activated": ("LIVE", "#0284c7"),
-        "tp": ("TARGET HIT", "#15803d"),
-        "sl": ("SL HIT", "#b91c1c"),
-    }
-    badge_txt, badge_col = badge_map.get(stage, ("SIGNAL", "#1d4ed8"))
-    badge = FancyBboxPatch(
-        (0.845, 0.89),
-        0.135,
-        0.075,
-        boxstyle="round,pad=0.008,rounding_size=0.018",
-        facecolor=badge_col,
-        edgecolor="none",
-        transform=ax.transAxes,
-    )
-    ax.add_patch(badge)
-    ax.text(0.9125, 0.9275, badge_txt, transform=ax.transAxes, color="#ffffff", fontsize=9, fontweight="bold", ha="center", va="center")
-
-    n = len(candles)
-    xs = list(range(n))
-    closes = [c[3] for c in candles]
-    ax.plot(xs, ema_values(closes, 9), color="#f59e0b", linewidth=1.2)
-    ax.plot(xs, ema_values(closes, 21), color="#38bdf8", linewidth=1.2)
-
-    all_vals = [c[1] for c in candles] + [c[2] for c in candles] + [entry, sl, tp]
-    y_min, y_max = min(all_vals), max(all_vals)
-    pad = max((y_max - y_min) * 0.14, scale * 1.5)
-    ax.set_ylim(y_min - pad, y_max + pad)
-    ax.set_xlim(-0.8, n + 4.2)
-
-    for idx, (o, h, l, c) in enumerate(candles):
-        col = "#16a34a" if c >= o else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.1, zorder=2)
-        ax.add_patch(Rectangle((idx - 0.30, min(o, c)), 0.60, max(abs(c - o), scale * 0.08), facecolor=col, edgecolor=col, zorder=3))
-
-    # Directional TP (green) & SL (red) boxes anchored at exact entry line
-    box_start = max(0, n - 5)
-    box_w = (n + 3.6) - box_start
-    if side == "LONG":
-        ax.add_patch(Rectangle((box_start, entry), box_w, tp - entry, facecolor="#16a34a", edgecolor="#22c55e", alpha=0.20, zorder=1))
-        ax.add_patch(Rectangle((box_start, sl), box_w, entry - sl, facecolor="#dc2626", edgecolor="#ef4444", alpha=0.22, zorder=1))
-    else:
-        ax.add_patch(Rectangle((box_start, tp), box_w, entry - tp, facecolor="#16a34a", edgecolor="#22c55e", alpha=0.20, zorder=1))
-        ax.add_patch(Rectangle((box_start, entry), box_w, sl - entry, facecolor="#dc2626", edgecolor="#ef4444", alpha=0.22, zorder=1))
-
-    ax.axhline(entry, color="#e2e8f0", linestyle="--", linewidth=0.9, alpha=0.75)
-
-    ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.45)
-    ax.yaxis.tick_right()
-    ax.tick_params(axis="y", colors="#94a3b8", labelsize=7.5, length=0)
-    ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-
-    rsi_vals = rsi_values(closes, 14)
-    rsi_cols = ["#16a34a" if r >= 50 else "#ef4444" for r in rsi_vals]
-    ax_rsi.bar(xs, rsi_vals, color=rsi_cols, width=0.62, alpha=0.88)
-    ax_rsi.set_ylim(0, 100)
-    ax_rsi.set_xlim(-0.8, n + 4.2)
-    ax_rsi.tick_params(axis="y", which="both", left=False, right=False, labelleft=False, labelright=False)
-    ax_rsi.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-    for spine in ax_rsi.spines.values():
-        spine.set_visible(False)
-
-    fig.text(0.84, 0.018, f"RSI {int(round(rsi_vals[-1]))}\nTRUE FLOW FOREX | {tf}", color="#94a3b8", fontsize=7.2)
-
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor=bg_color)
-    plt.close(fig)
-    buf.seek(0)
-    return buf.read()
-
-
-def _forex_signal_msg(t: dict) -> str:
-    s = t["scale"]
-    return (
-        f"📊 <b>{ticker_it('TRUE FLOW FOREX SIGNAL')}</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"💱 <b>PAIR NAME ▸</b> <code>{t['pair']}</code>\n"
-        f"⏳ <b>TIMEFRAME ▸</b> {t['timeframe']}\n"
-        f"📈 <b>POSITION ▸</b> {t['side']}\n"
-        f"📍 <b>ENTRY PRICE ▸</b> <code>{fmt_price(t['entry'], s)}</code>\n"
-        f"🛑 <b>STOP LOSS ▸</b> <code>{fmt_price(t['sl'], s)}</code>\n"
-        f"🎯 <b>PROFIT TARGET ▸</b> <code>{fmt_price(t['tp'], s)}</code>\n"
-        f"⚖️ <b>RISK : REWARD ▸</b> {t['rr']}\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"📝 <b>NOTE ▸</b> STRICT RISK MANAGEMENT IS ESSENTIAL; AVOID OVERTRADING."
-    )
-
-
-def _forex_activated_msg(t: dict) -> str:
-    s = t["scale"]
-    return (
-        f"<b>TRADE ACTIVATED • EXECUTION LIVE 🟢</b>\n\n"
-        f"💱 <b>PAIR ▸</b> <code>{t['pair']}</code> ({t['side']} | {t['timeframe']})\n"
-        f"📡 <b>BOT STATUS ▸</b> ORDER CONFIRMED ✅\n"
-        f"📍 <b>ENTRY LOCKED ▸</b> <code>{fmt_price(t['entry'], s)}</code>\n"
-        f"🎯 <b>MISSION ▸</b> TARGETING <code>{fmt_price(t['tp'], s)}</code>\n"
-        f"🛡 <b>PROTECTION ▸</b> SL AT <code>{fmt_price(t['sl'], s)}</code>\n\n"
-        f"⚡ <i>TRUE FLOW BOT • TRUST THE SETUP</i> ⚡"
-    )
-
-
-def _forex_tp_msg(t: dict) -> str:
-    s = t["scale"]
-    return (
-        f"<b>TARGET ACHIEVED • PROFIT BOOKED ✅</b>\n\n"
-        f"💱 <b>PAIR ▸</b> <code>{t['pair']}</code> ({t['side']})\n"
-        f"📍 <b>ENTRY ▸</b> <code>{fmt_price(t['entry'], s)}</code> | 🎯 <b>TP ▸</b> <code>{fmt_price(t['tp'], s)}</code>\n"
-        f"🏆 <b>RESULT ▸</b> {t['rr']} PROFIT SECURED!\n\n"
-        f"⚡ <i>TRUE FLOW BOT • READY FOR NEXT SETUP</i> ⚡"
-    )
-
-
-def _forex_sl_msg(t: dict) -> str:
-    s = t["scale"]
-    return (
-        f"<b>STOP LOSS HIT • RISK PROTECTED 🛑</b>\n\n"
-        f"💱 <b>PAIR ▸</b> <code>{t['pair']}</code> ({t['side']})\n"
-        f"📍 <b>ENTRY ▸</b> <code>{fmt_price(t['entry'], s)}</code> | 🛑 <b>SL ▸</b> <code>{fmt_price(t['sl'], s)}</code>\n"
-        f"📉 <b>RESULT ▸</b> LOSS CAPPED BY SL\n\n"
-        f"⚡ <i>STRICT RISK MANAGEMENT APPLIED</i> ⚡"
-    )
+def b(text: str) -> str:
+    return text.translate(BOLD_MAP)
 
 
 def load_state() -> dict:
     if STATE_FILE.exists():
         try:
-            return json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
-    return {"active_trade": None, "last_pair": ""}
+    return {"active_trade": None, "history": []}
 
 
 def save_state(state: dict) -> None:
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-async def send_chart_and_text(bot: Bot, chat_id: str, photo: bytes, text: str) -> None:
-    await bot.send_photo(chat_id=chat_id, photo=photo)
-    await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
+def compute_rsi(closes: np.ndarray, period: int = 14) -> np.ndarray:
+    rsi = np.full(len(closes), 50.0, dtype=float)
+    if len(closes) <= period:
+        return rsi
+    deltas = np.diff(closes)
+    gains = np.where(deltas > 0, deltas, 0.0)
+    losses = np.where(deltas < 0, -deltas, 0.0)
+    avg_gain = np.mean(gains[:period])
+    avg_loss = np.mean(losses[:period])
+    for i in range(period, len(closes) - 1):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        if avg_loss == 0:
+            rsi[i + 1] = 100.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi[i + 1] = 100.0 - (100.0 / (1.0 + rs))
+    return rsi
+
+
+def fetch_candles(ticker: str) -> list[dict] | None:
+    try:
+        df = yf.download(tickers=ticker, period="1d", interval="1m", progress=False, auto_adjust=False)
+        if df is None or df.empty:
+            return None
+        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(50)
+        if len(df) < 20:
+            return None
+
+        rows = []
+        for idx, row in df.iterrows():
+            ts = idx.to_pydatetime()
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
+            ist_dt = ts.astimezone(IST)
+            rows.append({
+                "time_str": ist_dt.strftime("%H:%M"),
+                "open": float(row["Open"]),
+                "high": float(row["High"]),
+                "low": float(row["Low"]),
+                "close": float(row["Close"]),
+            })
+        return rows
+    except Exception as exc:
+        logger.warning("Forex fetch error for %s: %s", ticker, exc)
+        return None
+
+
+def fmt_price(price: float, decimals: int) -> str:
+    return b(f"{price:.{decimals}f}")
+
+
+def create_distant_limit_order(pair_name: str, ticker: str, decimals: int, candles: list[dict]) -> dict | None:
+    """
+    Create a pending limit/pullback order ONLY when current price is safely away
+    from entry, and entry has not already been touched or passed SL/TP.
+    """
+    last_c = candles[-1]
+    cur_price = last_c["close"]
+    highs = np.array([c["high"] for c in candles[-25:]], dtype=float)
+    lows = np.array([c["low"] for c in candles[-25:]], dtype=float)
+
+    rng = max(float(np.max(highs) - np.min(lows)), 10 ** (-decimals) * 15)
+    # Keep entry away from current market so candle hasn't touched it yet
+    pullback_dist = max(rng * 0.16, 10 ** (-decimals) * 12)
+    sl_dist = max(rng * 0.14, 10 ** (-decimals) * 10)
+    tp_dist = sl_dist * 3.0
+
+    # Choose side based on where price sits in recent range
+    mid = (float(np.max(highs)) + float(np.min(lows))) / 2.0
+    if cur_price >= mid:
+        # LONG on pullback down to entry below current price
+        entry_price = round(cur_price - pullback_dist, decimals)
+        sl_price = round(entry_price - sl_dist, decimals)
+        tp_price = round(entry_price + tp_dist, decimals)
+        if entry_price >= cur_price or sl_price >= entry_price or tp_price <= entry_price:
+            return None
+        return {
+            "pair": pair_name,
+            "ticker": ticker,
+            "decimals": decimals,
+            "side": "LONG",
+            "entry_price": entry_price,
+            "sl_price": sl_price,
+            "tp_price": tp_price,
+            "status": "PENDING",
+            "placed_at": last_c["time_str"],
+            "activated_at": None,
+        }
+    else:
+        # SHORT on pullback up to entry above current price
+        entry_price = round(cur_price + pullback_dist, decimals)
+        sl_price = round(entry_price + sl_dist, decimals)
+        tp_price = round(entry_price - tp_dist, decimals)
+        if entry_price <= cur_price or sl_price <= entry_price or tp_price >= entry_price:
+            return None
+        return {
+            "pair": pair_name,
+            "ticker": ticker,
+            "decimals": decimals,
+            "side": "SHORT",
+            "entry_price": entry_price,
+            "sl_price": sl_price,
+            "tp_price": tp_price,
+            "status": "PENDING",
+            "placed_at": last_c["time_str"],
+            "activated_at": None,
+        }
+
+
+def fmt_pending_signal_text(order: dict) -> str:
+    dec = order["decimals"]
+    return (
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💱 {b('PAIR NAME')} ▸ {b(order['pair'])}\n"
+        f"⏳ {b('TIMEFRAME')} ▸ {b('1M')}\n"
+        f"📊 {b('POSITION')} ▸ {b(order['side'])}\n"
+        f"📍 {b('ENTRY PRICE')} ▸ {fmt_price(order['entry_price'], dec)}\n"
+        f"🛑 {b('STOP LOSS')} ▸ {fmt_price(order['sl_price'], dec)}\n"
+        f"🎯 {b('PROFIT TARGET')} ▸ {fmt_price(order['tp_price'], dec)}\n"
+        f"⚖️ {b('RISK : REWARD')} ▸ {b('1:3')}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📝 {b('NOTE')} ▸ {b('STRICT RISK MANAGEMENT IS ESSENTIAL; AVOID OVERTRADING AND EMOTIONAL ENTRIES')} ⚡"
+    )
+
+
+def fmt_activated_text(order: dict) -> str:
+    return (
+        f"{b('TRADE ACTIVATED • EXECUTION LIVE')} 🟢\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📡 {b('BOT STATUS')} ▸ {b('ORDER CONFIRMED')} ✅\n"
+        f"📍 {b('ENTRY ZONE')} ▸ {b('FILLED AT MARKET')}\n"
+        f"🎯 {b('MISSION')} ▸ {b('TARGETING PROFIT')}\n"
+        f"🛑 {b('PROTECTION')} ▸ {b('SL SET')}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"💎 {b('TRUE FLOW BOT • TRUST THE SETUP & HOLD')} ⚡"
+    )
+
+
+def fmt_tp_hit_text(order: dict) -> str:
+    dec = order["decimals"]
+    return (
+        f"✅ {b('TAKE PROFIT HIT • TARGET ACHIEVED')} 🟢\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💱 {b('PAIR NAME')} ▸ {b(order['pair'])}\n"
+        f"📊 {b('POSITION')} ▸ {b(order['side'])}\n"
+        f"📍 {b('ENTRY PRICE')} ▸ {fmt_price(order['entry_price'], dec)}\n"
+        f"🎯 {b('PROFIT TARGET')} ▸ {fmt_price(order['tp_price'], dec)}\n"
+        f"💰 {b('RESULT')} ▸ {b('PROFIT (TP HIT)')} ✅\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"💎 {b('TRUE FLOW BOT • DISCIPLINE PAYS')} ⚡"
+    )
+
+
+def fmt_sl_hit_text(order: dict) -> str:
+    return (
+        f"🛑 {b('STOP LOSS HIT • RISK PROTECTED')} 🔴\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📡 {b('BOT STATUS')} ▸ {b('SL TRIGGERED')}\n"
+        f"💰 {b('RESULT')} ▸ {b('LOSS CAPPED BY SL')}\n"
+        f"🛡️ {b('SYSTEM')} ▸ {b('TRUE FLOW BOT')}\n"
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+        f"📝 {b('NOTE')} ▸ {b('STRICT RISK MANAGEMENT IS ESSENTIAL; AVOID OVERTRADING AND EMOTIONAL ENTRIES')} ⚡"
+    )
+
+
+def render_forex_chart_png(
+    order: dict,
+    candles: list[dict],
+    stage: str,
+    won: bool | None = None,
+) -> bytes:
+    view = candles[-34:]
+    opens = np.array([c["open"] for c in view], dtype=float)
+    highs = np.array([c["high"] for c in view], dtype=float)
+    lows = np.array([c["low"] for c in view], dtype=float)
+    closes = np.array([c["close"] for c in view], dtype=float)
+    times = [c["time_str"] for c in view]
+    rsi_vals = compute_rsi(closes, 14)
+    rsi_now = int(round(float(rsi_vals[-1])))
+
+    bg = "#0b0e11"
+    muted = "#787b86"
+    green = "#16a34a"
+    red = "#ef4444"
+
+    fig = plt.figure(figsize=(10.5, 5.4), dpi=130, facecolor=bg)
+    gs = fig.add_gridspec(2, 1, height_ratios=[4.2, 1.15], hspace=0.08)
+    ax = fig.add_subplot(gs[0], facecolor=bg)
+    ax_rsi = fig.add_subplot(gs[1], facecolor=bg, sharex=ax)
+
+    pair_clean = order["pair"].replace("/", "")
+    side_lbl = "BUY" if order["side"] == "LONG" else "SELL"
+    ax.text(0.01, 0.96, pair_clean, transform=ax.transAxes, color="#ffffff", fontsize=11, fontweight="bold", va="top")
+    ax.text(
+        0.01,
+        0.88,
+        f"{pair_clean} | M1 | {side_lbl} | Entry {order['entry_price']} | {candles[-1]['time_str']} UTC+5:30",
+        transform=ax.transAxes,
+        color="#b2b5be",
+        fontsize=7.6,
+        va="top",
+    )
+
+    if stage == "PENDING":
+        badge_text, b_bg = "SIGNAL", "#1d4ed8"
+    elif stage == "ACTIVE":
+        badge_text, b_bg = "LIVE", "#1d4ed8"
+    else:
+        badge_text, b_bg = ("PROFIT", "#15803d") if won else ("LOSS", "#b91c1c")
+
+    ax.add_patch(patches.FancyBboxPatch(
+        (0.845, 0.84), 0.14, 0.11,
+        boxstyle="round,pad=0.015,rounding_size=0.025",
+        transform=ax.transAxes, facecolor=b_bg, edgecolor="none", zorder=10,
+    ))
+    ax.text(
+        0.915, 0.895, badge_text,
+        transform=ax.transAxes, color="#ffffff", fontsize=8, fontweight="bold",
+        ha="center", va="center", zorder=11,
+    )
+
+    xs = np.arange(len(view))
+    for i in range(len(view)):
+        is_up = closes[i] >= opens[i]
+        col = green if is_up else red
+        ax.plot([xs[i], xs[i]], [lows[i], highs[i]], color=col, linewidth=1.1, zorder=2)
+        body_y = min(opens[i], closes[i])
+        body_h = max(abs(closes[i] - opens[i]), (np.max(highs) - np.min(lows)) * 0.004)
+        ax.add_patch(patches.Rectangle(
+            (xs[i] - 0.32, body_y), 0.64, body_h,
+            facecolor=col, edgecolor=col, linewidth=0.8, zorder=3,
+        ))
+        if stage in ("ACTIVE", "CLOSED") and i == len(view) - 1:
+            pad_y = (np.max(highs) - np.min(lows)) * 0.015
+            box_col = "#22c55e" if (stage == "ACTIVE" or won) else "#ef4444"
+            ax.add_patch(patches.Rectangle(
+                (xs[i] - 0.52, body_y - pad_y), 1.04, body_h + 2 * pad_y,
+                fill=False, edgecolor=box_col, linewidth=1.6, zorder=5,
+            ))
+
+    ax.axhline(order["entry_price"], color="#38bdf8", linestyle="--", linewidth=1.0, alpha=0.85, zorder=4)
+    ax.axhline(order["tp_price"], color="#22c55e", linestyle=":", linewidth=1.0, alpha=0.85, zorder=4)
+    ax.axhline(order["sl_price"], color="#ef4444", linestyle=":", linewidth=1.0, alpha=0.85, zorder=4)
+
+    all_vals = list(lows) + list(highs) + [order["entry_price"], order["tp_price"], order["sl_price"]]
+    y_min, y_max = float(min(all_vals)), float(max(all_vals))
+    margin = max((y_max - y_min) * 0.14, 1e-6)
+    ax.set_ylim(y_min - margin, y_max + margin * 1.4)
+    ax.yaxis.tick_right()
+    ax.tick_params(axis="y", colors=muted, labelsize=7.5, length=0)
+    ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+    rsi_colors = [green if rsi_vals[i] >= 50 else red for i in range(len(view))]
+    ax_rsi.bar(xs, rsi_vals, width=0.58, color=rsi_colors, alpha=0.92)
+    ax_rsi.set_ylim(0, 105)
+    ax_rsi.set_yticks([])
+    step = max(1, len(view) // 11)
+    tick_idx = list(range(0, len(view), step))
+    ax_rsi.set_xticks(tick_idx)
+    ax_rsi.set_xticklabels([times[i] for i in tick_idx], color=muted, fontsize=7.5)
+    ax_rsi.tick_params(axis="x", colors=muted, length=0, pad=4)
+    for sp in ax_rsi.spines.values():
+        sp.set_visible(False)
+
+    ax_rsi.text(0.01, 0.25, "RSI", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=7.5, fontweight="bold")
+    ax_rsi.text(0.99, -0.34, f"RSI {rsi_now}", transform=ax_rsi.transAxes, color="#cbd5e1", fontsize=7.5, ha="right")
+    ax_rsi.text(0.99, -0.56, "TRUE FLOW BOT | 1M CHART", transform=ax_rsi.transAxes, color="#94a3b8", fontsize=7.5, ha="right")
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=bg, bbox_inches="tight", pad_inches=0.14)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+def candle_touched_entry(order: dict, candle: dict) -> bool:
+    entry = float(order["entry_price"])
+    low_p = float(candle["low"])
+    high_p = float(candle["high"])
+    # Touch occurs when candle wick/body reaches entry price
+    return low_p <= entry <= high_p
+
+
+def check_tp_or_sl(order: dict, candle: dict) -> str | None:
+    tp = float(order["tp_price"])
+    sl = float(order["sl_price"])
+    low_p = float(candle["low"])
+    high_p = float(candle["high"])
+
+    if order["side"] == "LONG":
+        if high_p >= tp:
+            return "TP"
+        if low_p <= sl:
+            return "SL"
+    else:
+        if low_p <= tp:
+            return "TP"
+        if high_p >= sl:
+            return "SL"
+    return None
+
+
+async def send_photo_safe(bot: Bot, chat_id: str, caption: str, png_bytes: bytes) -> None:
+    if not chat_id:
+        return
+    await bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png_bytes), caption=caption)
 
 
 async def run_loop(bot: Bot) -> None:
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass
+    logger.info("Forex Bot started.")
+    state = load_state()
+    pair_idx = 0
 
-    logger.info("ForexBot running on channel %s", CHANNEL_ID)
-
-    while not stop_event.is_set():
-        state = load_state()
+    while True:
         active = state.get("active_trade")
 
+        # 1) No active order -> scan for a distant limit order setup
         if not active:
-            setup = await asyncio.to_thread(find_forex_setup, state.get("last_pair", ""))
-            if setup:
-                img = await asyncio.to_thread(make_forex_chart, setup, "signal")
-                await send_chart_and_text(bot, CHANNEL_ID, img, _forex_signal_msg(setup))
+            pair_name, ticker, decimals = FOREX_PAIRS[pair_idx % len(FOREX_PAIRS)]
+            pair_idx += 1
 
-                # Immediate activation at exact setup entry (fixes 54-min delay & pair/chart mismatch)
-                setup["activated"] = True
-                state["active_trade"] = setup
-                state["last_pair"] = setup["pair"]
-                save_state(state)
+            candles = fetch_candles(ticker)
+            if not candles:
+                await asyncio.sleep(10)
+                continue
 
-                act_img = await asyncio.to_thread(make_forex_chart, setup, "activated")
-                await send_chart_and_text(bot, CHANNEL_ID, act_img, _forex_activated_msg(setup))
-            await asyncio.sleep(SCAN_INTERVAL_SEC)
+            order = create_distant_limit_order(pair_name, ticker, decimals, candles)
+            if not order:
+                await asyncio.sleep(8)
+                continue
+
+            state["active_trade"] = order
+            save_state(state)
+
+            png = render_forex_chart_png(order, candles, stage="PENDING")
+            await send_photo_safe(bot, CHANNEL_ID, fmt_pending_signal_text(order), png)
+            await asyncio.sleep(10)
             continue
 
-        candles = await asyncio.to_thread(fetch_yf_candles, active["ticker"], active["scale"], 40, "5m")
+        # 2) Order exists -> monitor candles for entry touch (PENDING) or SL/TP hit (ACTIVE)
+        candles = fetch_candles(active["ticker"])
         if not candles:
-            await asyncio.sleep(MONITOR_INTERVAL_SEC)
+            await asyncio.sleep(8)
             continue
 
-        latest_high = candles[-1][1]
-        latest_low = candles[-1][2]
-        side = active["side"]
-        tp = float(active["tp"])
-        sl = float(active["sl"])
+        last_c = candles[-1]
 
-        if side == "LONG":
-            if latest_high >= tp:
-                img = await asyncio.to_thread(make_forex_chart, active, "tp", candles)
-                await send_chart_and_text(bot, CHANNEL_ID, img, _forex_tp_msg(active))
-                state["active_trade"] = None
-                save_state(state)
-            elif latest_low <= sl:
-                img = await asyncio.to_thread(make_forex_chart, active, "sl", candles)
-                await send_chart_and_text(bot, CHANNEL_ID, img, _forex_sl_msg(active))
-                state["active_trade"] = None
-                save_state(state)
-        else:
-            if latest_low <= tp:
-                img = await asyncio.to_thread(make_forex_chart, active, "tp", candles)
-                await send_chart_and_text(bot, CHANNEL_ID, img, _forex_tp_msg(active))
-                state["active_trade"] = None
-                save_state(state)
-            elif latest_high >= sl:
-                img = await asyncio.to_thread(make_forex_chart, active, "sl", candles)
-                await send_chart_and_text(bot, CHANNEL_ID, img, _forex_sl_msg(active))
-                state["active_trade"] = None
+        if active["status"] == "PENDING":
+            if candle_touched_entry(active, last_c):
+                active["status"] = "ACTIVE"
+                active["activated_at"] = last_c["time_str"]
+                state["active_trade"] = active
                 save_state(state)
 
-        await asyncio.sleep(MONITOR_INTERVAL_SEC)
+                png = render_forex_chart_png(active, candles, stage="ACTIVE")
+                await send_photo_safe(bot, CHANNEL_ID, fmt_activated_text(active), png)
+
+                # If same candle also immediately hit TP or SL, handle right away
+                hit = check_tp_or_sl(active, last_c)
+                if hit == "TP":
+                    res_png = render_forex_chart_png(active, candles, stage="CLOSED", won=True)
+                    await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_png)
+                    state["history"].append({**active, "result": "TP", "closed_at": last_c["time_str"]})
+                    state["active_trade"] = None
+                    save_state(state)
+                elif hit == "SL":
+                    res_png = render_forex_chart_png(active, candles, stage="CLOSED", won=False)
+                    await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_png)
+                    state["history"].append({**active, "result": "SL", "closed_at": last_c["time_str"]})
+                    state["active_trade"] = None
+                    save_state(state)
+
+        elif active["status"] == "ACTIVE":
+            hit = check_tp_or_sl(active, last_c)
+            if hit == "TP":
+                res_png = render_forex_chart_png(active, candles, stage="CLOSED", won=True)
+                await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_png)
+                state["history"].append({**active, "result": "TP", "closed_at": last_c["time_str"]})
+                state["active_trade"] = None
+                save_state(state)
+            elif hit == "SL":
+                res_png = render_forex_chart_png(active, candles, stage="CLOSED", won=False)
+                await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_png)
+                state["history"].append({**active, "result": "SL", "closed_at": last_c["time_str"]})
+                state["active_trade"] = None
+                save_state(state)
+
+        await asyncio.sleep(10)
 
 
 async def main() -> None:
-    if not BOT_TOKEN or not CHANNEL_ID:
-        raise RuntimeError("FOREX_BOT_TOKEN or FOREX_CHANNEL_ID missing")
-    request = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
-    bot = Bot(token=BOT_TOKEN, request=request)
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN missing")
+    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
+    bot = Bot(token=BOT_TOKEN, request=req)
     try:
         await run_loop(bot)
     finally:
