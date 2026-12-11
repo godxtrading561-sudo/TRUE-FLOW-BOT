@@ -27,7 +27,10 @@ jobs:
       - name: Run bots controller
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
           ADMIN_ID: ${{ secrets.ADMIN_ID }}
+          CHANNEL_ID: ${{ secrets.CHANNEL_ID }}
+          AUTO_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.AUTO_SIGNAL_BOT_CHANNEL_ID }}
+          FUTURE_SIGNAL_BOT_CHANNEL_ID: ${{ secrets.FUTURE_SIGNAL_BOT_CHANNEL_ID }}
+          FOREX_CHANNEL_ID: ${{ secrets.FOREX_CHANNEL_ID }}
         run: |
           timeout --signal=INT 780 python all_bots.py || true
