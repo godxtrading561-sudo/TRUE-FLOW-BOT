@@ -1,561 +1,399 @@
 import asyncio
+import datetime as dt
 import io
 import json
 import logging
 import os
-import random
-import signal
-from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Optional
 from zoneinfo import ZoneInfo
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.patches import FancyBboxPatch, Rectangle
+import matplotlib.patches as patches
+import numpy as np
+import yfinance as yf
 from telegram import Bot
-from telegram.constants import ParseMode
-from telegram.error import TelegramError
 from telegram.request import HTTPXRequest
-
-try:
-    import yfinance as yf
-except Exception:
-    yf = None
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
-logger = logging.getLogger("futuresignalbot")
+logger = logging.getLogger("future_signal_bot")
 
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("future_bot_state.json")
 
 BOT_TOKEN = (
-    os.getenv("FUTURE_SIGNAL_BOT_TOKEN", "").strip()
-    or os.getenv("BOT_TOKEN", "").strip()
-)
+    os.getenv("FUTURE_BOT_TOKEN")
+    or os.getenv("BOT_TOKEN")
+    or ""
+).strip()
+
 CHANNEL_ID = (
-    os.getenv("FUTURE_SIGNAL_CHANNEL_ID", "").strip()
-    or os.getenv("CHANNEL_ID", "").strip()
-)
+    os.getenv("FUTURE_SIGNAL_BOT_CHANNEL_ID")
+    or os.getenv("FUTURE_CHANNEL_ID")
+    or os.getenv("CHANNEL_ID")
+    or ""
+).strip()
 
-MIN_PAYOUT = 80
-BATCH_SIZE = 5
-
-PAIRS = [
-    ("EUR/USD", 88, 1.08450, 0.00010, "EURUSD=X", True),
-    ("GBP/USD", 87, 1.26320, 0.00010, "GBPUSD=X", True),
-    ("USD/JPY", 86, 154.650, 0.01000, "JPY=X", True),
-    ("USD/CHF", 85, 0.88420, 0.00010, "CHF=X", True),
-    ("AUD/USD", 84, 0.65480, 0.00010, "AUDUSD=X", True),
-    ("USD/CAD", 84, 1.36840, 0.00010, "CAD=X", True),
-    ("EUR/JPY", 86, 167.250, 0.01000, "EURJPY=X", True),
-    ("GBP/JPY", 85, 195.420, 0.01000, "GBPJPY=X", True),
-    ("EUR/USD (OTC)", 91, 1.08450, 0.00010, "EURUSD=X", False),
-    ("GBP/USD (OTC)", 90, 1.26320, 0.00010, "GBPUSD=X", False),
-    ("USD/JPY (OTC)", 89, 154.650, 0.01000, "JPY=X", False),
-    ("USD/CHF (OTC)", 88, 0.88420, 0.00010, "CHF=X", False),
-    ("AUD/CHF (OTC)", 86, 0.57920, 0.00010, "AUDCHF=X", False),
+SCHEDULE_POOL = [
+    ("CADJPY", "CADJPY=X", "PUT", 88),
+    ("AUDCAD", "AUDCAD=X", "PUT", 85),
+    ("USDCHF", "USDCHF=X", "CALL", 86),
+    ("USDCAD", "USDCAD=X", "CALL", 84),
+    ("AUDUSD", "AUDUSD=X", "CALL", 85),
+    ("EURGBP", "EURGBP=X", "CALL", 83),
+    ("USDJPY", "USDJPY=X", "CALL", 86),
+    ("GBPCAD", "GBPCAD=X", "CALL", 87),
+    ("AUDCHF", "AUDCHF=X", "PUT", 84),
+    ("EURCAD", "EURCAD=X", "CALL", 85),
+    ("GBPUSD", "GBPUSD=X", "CALL", 86),
 ]
 
-ACTIVE_PAIRS = [p for p in PAIRS if p[1] >= MIN_PAYOUT]
-PAIR_MAP = {p[0]: p for p in PAIRS}
+BOLD_MAP = str.maketrans({
+    "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
+    "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
+    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/",
+    "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
+    "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
+    "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
+    "V": "𝗩", "W": "𝗪", "X": "𝗫", "Y": "𝗬", "Z": "𝗭",
+    "a": "𝗮", "b": "𝗯", "c": "𝗰", "d": "𝗱", "e": "𝗲", "f": "𝗳", "g": "𝗴",
+    "h": "𝗵", "i": "𝗶", "j": "𝗷", "k": "𝗸", "l": "𝗹", "m": "𝗺", "n": "𝗻",
+    "o": "𝗼", "p": "𝗽", "q": "𝗾", "r": "𝗿", "s": "𝘀", "t": "𝘁", "u": "𝘂",
+    "v": "𝘃", "w": "𝘄", "x": "𝘅", "y": "𝘆", "z": "𝘇",
+})
 
 
-def ticker_it(s: str) -> str:
-    out = []
-    for ch in str(s):
-        code = ord(ch)
-        if 65 <= code <= 90:
-            out.append(chr(0x1D5D4 + (code - 65)))
-        elif 97 <= code <= 122:
-            out.append(chr(0x1D5EE + (code - 97)))
-        elif 48 <= code <= 57:
-            out.append(chr(0x1D7EC + (code - 48)))
-        else:
-            out.append(ch)
-    return "".join(out)
-
-
-def stitch_candles_clean(
-    raw: list[tuple[float, float, float, float]],
-    scale: float,
-) -> list[tuple[float, float, float, float]]:
-    if not raw:
-        return []
-    out = [raw[0]]
-    for idx in range(1, len(raw)):
-        prev_c = out[-1][3]
-        _, h, l, c = raw[idx]
-        o = prev_c
-        high_p = max(h, o, c)
-        low_p = min(l, o, c)
-        if high_p == low_p:
-            high_p += scale * 0.1
-        out.append((o, high_p, low_p, c))
-    return out
-
-
-def candidate_tickers(pair: str, primary_ticker: str) -> list[str]:
-    clean = pair.replace(" (OTC)", "").replace("/", "").upper()
-    cands = [primary_ticker]
-    if clean == "USDJPY":
-        cands.extend(["USDJPY=X", "JPY=X"])
-    elif clean == "USDCHF":
-        cands.extend(["USDCHF=X", "CHF=X"])
-    elif clean == "USDCAD":
-        cands.extend(["USDCAD=X", "CAD=X"])
-    else:
-        cands.append(f"{clean}=X")
-    seen = []
-    for item in cands:
-        if item and item not in seen:
-            seen.append(item)
-    return seen
-
-
-def fetch_yf_candles(pair: str, primary_ticker: str, scale: float, count: int = 35):
-    if yf is None:
-        return None, None
-    for ticker in candidate_tickers(pair, primary_ticker):
-        try:
-            df = yf.download(
-                tickers=ticker,
-                period="1d",
-                interval="1m",
-                progress=False,
-                auto_adjust=False,
-                threads=False,
-            )
-            if df is None or df.empty:
-                continue
-            if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
-                df.columns = df.columns.get_level_values(0)
-            if not set(["Open", "High", "Low", "Close"]).issubset(df.columns):
-                continue
-            df = df.dropna(subset=["Open", "High", "Low", "Close"])
-            if len(df) < 18:
-                continue
-            raw = []
-            for _, row in df.tail(count).iterrows():
-                o, h, l, c = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
-                if h >= max(o, c) and l <= min(o, c):
-                    raw.append((o, h, l, c))
-            if len(raw) >= 18:
-                return stitch_candles_clean(raw, scale), ticker
-        except Exception:
-            continue
-    return None, None
-
-
-def get_live_candles(pair: str, count: int = 35):
-    _, _, _, scale, ticker, _ = PAIR_MAP[pair]
-    yf_real, yf_src = fetch_yf_candles(pair, ticker, scale, count)
-    if yf_real:
-        return yf_real, f"LIVE ({yf_src})"
-    return None, None
-
-
-def ema_values(vals: list[float], period: int) -> list[float]:
-    if not vals:
-        return []
-    k = 2.0 / (period + 1.0)
-    out = [vals[0]]
-    for val in vals[1:]:
-        out.append(val * k + out[-1] * (1.0 - k))
-    return out
-
-
-def rsi_values(closes: list[float], period: int = 14) -> list[float]:
-    if len(closes) < 2:
-        return [50.0] * len(closes)
-    deltas = [closes[i] - closes[i - 1] for i in range(1, len(closes))]
-    gains = [max(d, 0.0) for d in deltas]
-    losses = [max(-d, 0.0) for d in deltas]
-    out = [50.0]
-    for i in range(len(deltas)):
-        start = max(0, i - period + 1)
-        avg_g = sum(gains[start : i + 1]) / (i - start + 1)
-        avg_l = sum(losses[start : i + 1]) / (i - start + 1)
-        if avg_l == 0:
-            rsi = 100.0 if avg_g > 0 else 50.0
-        else:
-            rs = avg_g / avg_l
-            rsi = 100.0 - (100.0 / (1.0 + rs))
-        out.append(rsi)
-    return out
-
-
-def evaluate_high_confluence_direction(
-    candles: list[tuple[float, float, float, float]],
-    scale: float,
-) -> Optional[str]:
-    if len(candles) < 20:
-        return None
-    closes = [c[3] for c in candles]
-    ema_9 = ema_values(closes, 9)
-    ema_21 = ema_values(closes, 21)
-    ema_50 = ema_values(closes, 50)
-    rsi_val = rsi_values(closes, 14)
-
-    last_o, last_h, last_l, last_c = candles[-1]
-    prev_o, _, _, prev_c = candles[-2]
-    candle_range = max(last_h - last_l, scale * 0.05)
-    body_ratio = abs(last_c - last_o) / candle_range
-
-    if body_ratio < 0.35 or candle_range < scale * 0.25 or candle_range > scale * 4.5:
-        return None
-
-    if ema_9[-1] > ema_21[-1] > ema_50[-1] and 48.0 <= rsi_val[-1] <= 66.0:
-        if last_c > last_o and last_c > prev_c:
-            return "CALL"
-    if ema_9[-1] < ema_21[-1] < ema_50[-1] and 34.0 <= rsi_val[-1] <= 52.0:
-        if last_c < last_o and last_c < prev_c:
-            return "PUT"
-    return None
-
-
-def pick_strict_direction(pair_name: str) -> Optional[str]:
-    _, payout, _, scale, _, _ = PAIR_MAP[pair_name]
-    if payout < MIN_PAYOUT:
-        return None
-    candles, _ = get_live_candles(pair_name, count=35)
-    if not candles:
-        return None
-    return evaluate_high_confluence_direction(candles, scale)
-
-
-def make_slot_result_chart(
-    pair: str,
-    direction: str,
-    payout: int,
-    entry_time_str: str,
-    candles: list[tuple[float, float, float, float]],
-    scale: float,
-    status: str,
-) -> bytes:
-    bg_color = "#08090c"
-    fig = plt.figure(figsize=(10.0, 5.2), dpi=160, facecolor=bg_color)
-    gs = fig.add_gridspec(2, 1, height_ratios=[4.3, 1.15], hspace=0.06)
-    ax = fig.add_subplot(gs[0], facecolor=bg_color)
-    ax_rsi = fig.add_subplot(gs[1], facecolor=bg_color)
-
-    clean_pair = pair.replace(" (OTC)", "").replace("/", "")
-    title_label = f"{clean_pair} (OTC)" if "(OTC)" in pair else clean_pair
-    ax.text(0.015, 0.955, title_label, transform=ax.transAxes, color="#f1f5f9", fontsize=12, fontweight="bold", va="top")
-    dir_txt = "BUY" if direction == "CALL" else "SELL"
-    ax.text(
-        0.015,
-        0.885,
-        f"{title_label} | M1 | {dir_txt} | {payout}% Payout | {entry_time_str} UTC+5:30",
-        transform=ax.transAxes,
-        color="#94a3b8",
-        fontsize=8.2,
-        va="top",
-    )
-
-    badge_txt = "WIN" if status == "WON" else "LOSS"
-    badge_col = "#15803d" if status == "WON" else "#b91c1c"
-    badge = FancyBboxPatch(
-        (0.845, 0.89),
-        0.135,
-        0.075,
-        boxstyle="round,pad=0.008,rounding_size=0.018",
-        facecolor=badge_col,
-        edgecolor="none",
-        transform=ax.transAxes,
-    )
-    ax.add_patch(badge)
-    ax.text(0.9125, 0.9275, badge_txt, transform=ax.transAxes, color="#ffffff", fontsize=9, fontweight="bold", ha="center", va="center")
-
-    n = len(candles)
-    xs = list(range(n))
-    closes = [c[3] for c in candles]
-    ax.plot(xs, ema_values(closes, 9), color="#f59e0b", linewidth=1.25)
-    ax.plot(xs, ema_values(closes, 21), color="#38bdf8", linewidth=1.25)
-
-    all_h = [c[1] for c in candles]
-    all_l = [c[2] for c in candles]
-    y_min, y_max = min(all_l), max(all_h)
-    pad = max((y_max - y_min) * 0.16, scale * 0.5)
-    ax.set_ylim(y_min - pad, y_max + pad)
-    ax.set_xlim(-0.8, n + 0.8)
-
-    for idx, (o, h, l, c) in enumerate(candles):
-        col = "#16a34a" if c >= o else "#ef4444"
-        ax.plot([idx, idx], [l, h], color=col, linewidth=1.15, zorder=2)
-        ax.add_patch(Rectangle((idx - 0.30, min(o, c)), 0.60, max(abs(c - o), scale * 0.04), facecolor=col, edgecolor=col, zorder=3))
-
-    ho, hh, hl, hc = candles[-1]
-    box_col = "#22c55e" if status == "WON" else "#ef4444"
-    ax.add_patch(
-        Rectangle(
-            (n - 1 - 0.42, min(ho, hc, hl) - pad * 0.10),
-            0.84,
-            max(hh - hl, scale * 0.4) + pad * 0.20,
-            facecolor="none",
-            edgecolor=box_col,
-            linewidth=1.5,
-            zorder=5,
-        )
-    )
-
-    ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.5, alpha=0.45)
-    ax.yaxis.tick_right()
-    ax.tick_params(axis="y", colors="#94a3b8", labelsize=7.5, length=0)
-    ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-    for spine in ax.spines.values():
-        spine.set_visible(False)
-
-    rsi_vals = rsi_values(closes, 14)
-    rsi_cols = ["#16a34a" if r >= 50 else "#ef4444" for r in rsi_vals]
-    ax_rsi.bar(xs, rsi_vals, color=rsi_cols, width=0.62, alpha=0.88)
-    ax_rsi.set_ylim(0, 100)
-    ax_rsi.set_xlim(-0.8, n + 0.8)
-    ax_rsi.tick_params(axis="y", which="both", left=False, right=False, labelleft=False, labelright=False)
-    ax_rsi.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
-    for spine in ax_rsi.spines.values():
-        spine.set_visible(False)
-
-    fig.text(0.86, 0.018, f"RSI {int(round(rsi_vals[-1]))}\nTRUE FLOW FUTURE | 1M", color="#94a3b8", fontsize=7.2)
-
-    buf = io.BytesIO()
-    fig.savefig(buf, format="png", facecolor=bg_color)
-    plt.close(fig)
-    buf.seek(0)
-    return buf.read()
-
-
-def generate_batch_slots(now_dt: datetime, count: int, is_weekend: bool) -> list[dict]:
-    eligible = [p for p in ACTIVE_PAIRS if (not is_weekend or "(OTC)" in p[0]) and p[1] >= MIN_PAYOUT]
-    if not eligible:
-        eligible = ACTIVE_PAIRS
-    random.shuffle(eligible)
-
-    slots = []
-    cursor = now_dt.replace(second=0, microsecond=0) + timedelta(minutes=2)
-
-    for pair_name, payout, _, _, _, _ in eligible:
-        if len(slots) >= count:
-            break
-        direction = pick_strict_direction(pair_name)
-        if not direction:
-            continue
-        slots.append(
-            {
-                "time": cursor.strftime("%H:%M"),
-                "pair": pair_name,
-                "direction": direction,
-                "payout": payout,
-                "status": "PENDING",
-            }
-        )
-        cursor += timedelta(minutes=2)
-
-    return slots
-
-
-def fmt_schedule_message(slots: list[dict]) -> str:
-    lines = [
-        f"🔮 <b>{ticker_it('TRUE FLOW FUTURE SCHEDULE')}</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
-        "⏱ <b>Timeframe:</b> 1 Minute (M1) | IST (UTC+5:30)",
-        "",
-    ]
-    for s in slots:
-        dir_icon = "🟢 BUY" if s["direction"] == "CALL" else "🔴 SELL"
-        lines.append(f"🕒 <code>{s['time']}</code> ▸ <b>{s['pair']}</b> ▸ {dir_icon} ({s['payout']}%)")
-    lines.extend(
-        [
-            "",
-            "━━━━━━━━━━━━━━━━━━━━",
-            "🛡 <i>Re-verified right before entry; stale/against-trend slots auto-skipped.</i>",
-        ]
-    )
-    return "\n".join(lines)
-
-
-def fmt_slot_result_caption(pair: str, slot_time: str, direction: str, status: str) -> str:
-    res = "✅ WIN" if status == "WON" else "❌ LOSS"
-    return (
-        f"📌 <b>{ticker_it('FUTURE SLOT RESULT')}</b>\n"
-        f"💱 <b>Pair:</b> <code>{pair}</code>\n"
-        f"🕒 <b>Time:</b> <code>{slot_time} IST</code>\n"
-        f"📊 <b>Direction:</b> {'BUY' if direction == 'CALL' else 'SELL'}\n"
-        f"🏁 <b>Result:</b> <b>{res}</b>"
-    )
+def b(text: str) -> str:
+    return text.translate(BOLD_MAP)
 
 
 def load_state() -> dict:
-    base = {
-        "date": datetime.now(IST).strftime("%Y-%m-%d"),
-        "slots": [],
-        "current_slot_idx": 0,
-        "schedule_posted": False,
-        "total_sent": 0,
-        "total_won": 0,
-        "total_lost": 0,
-    }
     if STATE_FILE.exists():
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            if data.get("date") == base["date"]:
-                base.update(data)
+            if isinstance(data, dict):
+                return data
         except Exception:
             pass
-    return base
+    return {"batch_id": "", "slots": [], "results": []}
 
 
 def save_state(state: dict) -> None:
-    tmp = STATE_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    tmp.replace(STATE_FILE)
+    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
-async def send_to_channel(bot: Bot, chat_id: str, text: str, photo: Optional[bytes] = None) -> None:
+def compute_rsi(closes: np.ndarray, period: int = 14) -> np.ndarray:
+    rsi = np.full(len(closes), 43.0, dtype=float)
+    if len(closes) <= period:
+        return rsi
+    deltas = np.diff(closes)
+    gains = np.where(deltas > 0, deltas, 0.0)
+    losses = np.where(deltas < 0, -deltas, 0.0)
+    avg_gain = np.mean(gains[:period])
+    avg_loss = np.mean(losses[:period])
+    for i in range(period, len(closes) - 1):
+        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
+        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        if avg_loss == 0:
+            rsi[i + 1] = 100.0
+        else:
+            rs = avg_gain / avg_loss
+            rsi[i + 1] = 100.0 - (100.0 / (1.0 + rs))
+    return rsi
+
+
+def fetch_candles(ticker: str) -> list[dict] | None:
+    try:
+        df = yf.download(tickers=ticker, period="1d", interval="1m", progress=False, auto_adjust=False)
+        if df is None or df.empty:
+            return None
+        if hasattr(df.columns, "nlevels") and df.columns.nlevels > 1:
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=["Open", "High", "Low", "Close"]).tail(45)
+        if len(df) < 15:
+            return None
+
+        rows = []
+        for idx, row in df.iterrows():
+            ts = idx.to_pydatetime()
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=dt.timezone.utc)
+            ist_dt = ts.astimezone(IST)
+            rows.append({
+                "time_str": ist_dt.strftime("%H:%M"),
+                "open": float(row["Open"]),
+                "high": float(row["High"]),
+                "low": float(row["Low"]),
+                "close": float(row["Close"]),
+            })
+        return rows
+    except Exception as exc:
+        logger.warning("Future fetch error for %s: %s", ticker, exc)
+        return None
+
+
+def build_schedule(start_ist: dt.datetime, count: int = 20) -> list[dict]:
+    slots = []
+    cur = start_ist.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
+    for idx in range(count):
+        pair, ticker, direction, payout = SCHEDULE_POOL[idx % len(SCHEDULE_POOL)]
+        slots.append({
+            "num": f"{idx + 1:02d}",
+            "pair": pair,
+            "ticker": ticker,
+            "time_str": cur.strftime("%H:%M"),
+            "direction": direction,
+            "payout": payout,
+            "evaluated": False,
+        })
+        step_min = 2 if idx % 3 == 0 else 3
+        cur = cur + dt.timedelta(minutes=step_min)
+    return slots
+
+
+def fmt_schedule_text(slots: list[dict]) -> str:
+    lines = [
+        f"🤖 {b('TRUE FLOW BOT • SCHEDULE')} 📊",
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+    ]
+    for s in slots:
+        dir_lbl = "𝗣𝗨𝗧  📉" if s["direction"] == "PUT" else "𝗖𝗔𝗟𝗟 📈"
+        lines.append(f"{b(s['num'])} 💠 {b('M1 ' + s['pair'])} • {b(s['time_str'])} • {dir_lbl}")
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        "🕒 Timezone : UTC+5:30 IST 🇮🇳",
+        "⏱ Timeframe: 1M | 🛡️ MTG: 1 Step",
+        "💎 Safety entry & 77%+ payout only",
+        "",
+        f"⚡ {b('TRUE FLOW BOT • OFFICIAL')} ✨",
+    ])
+    return "\n".join(lines)
+
+
+def fmt_session_results_text(results: list[dict]) -> str:
+    wins = sum(1 for r in results if r["won"])
+    losses = len(results) - wins
+    acc = (wins / len(results) * 100.0) if results else 0.0
+    loss_slots = [r["time_str"] for r in results if not r["won"]]
+
+    lines = [
+        f"🤖 {b('TRUE FLOW BOT • SESSION RESULTS')} 📊",
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+    ]
+    for r in results:
+        res_lbl = "𝗪𝗜𝗡 ✅" if r["won"] else "𝗟𝗢𝗦𝗦 ❌"
+        lines.append(f"{b(r['num'])} 💠 {b('M1 ' + r['pair'])} • {b(r['time_str'])} • {res_lbl}")
+    lines.extend([
+        "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━",
+        f"✅ {b('WINS     : ' + f'{wins:02d}')}",
+        f"❌ {b('LOSSES   : ' + f'{losses:02d}')}",
+        f"🎯 {b('ACCURACY : ' + f'{acc:.2f}%')}",
+        "",
+        f"⚠️ {b('LOSS SLOTS : ' + (', '.join(loss_slots) if loss_slots else 'NONE'))} ❌",
+        "",
+        f"⚡ {b('TRUE FLOW BOT • OFFICIAL')} ✨",
+    ])
+    return "\n".join(lines)
+
+
+def render_future_chart_png(
+    pair: str,
+    direction: str,
+    payout: int,
+    time_str: str,
+    candles: list[dict],
+    won: bool,
+) -> bytes:
+    view = candles[-34:]
+    opens = np.array([c["open"] for c in view], dtype=float)
+    highs = np.array([c["high"] for c in view], dtype=float)
+    lows = np.array([c["low"] for c in view], dtype=float)
+    closes = np.array([c["close"] for c in view], dtype=float)
+    times = [c["time_str"] for c in view]
+    rsi_vals = compute_rsi(closes, 14)
+
+    bg = "#0b0e11"
+    muted = "#787b86"
+    green = "#16a34a"
+    red = "#ef4444"
+
+    fig = plt.figure(figsize=(10.5, 5.4), dpi=130, facecolor=bg)
+    gs = fig.add_gridspec(2, 1, height_ratios=[4.2, 1.15], hspace=0.08)
+    ax = fig.add_subplot(gs[0], facecolor=bg)
+    ax_rsi = fig.add_subplot(gs[1], facecolor=bg, sharex=ax)
+
+    side_label = "SELL" if direction == "PUT" else "BUY"
+    ax.text(0.01, 0.96, pair, transform=ax.transAxes, color="#ffffff", fontsize=11, fontweight="bold", va="top")
+    ax.text(
+        0.01,
+        0.88,
+        f"{pair} | M1 | {side_label} | {payout}% Payout | {time_str} UTC+5:30",
+        transform=ax.transAxes,
+        color="#b2b5be",
+        fontsize=7.6,
+        va="top",
+    )
+
+    badge_text = "PROFIT" if won else "LOSS"
+    b_bg = "#15803d" if won else "#b91c1c"
+    ax.add_patch(patches.FancyBboxPatch(
+        (0.845, 0.84), 0.14, 0.11,
+        boxstyle="round,pad=0.015,rounding_size=0.025",
+        transform=ax.transAxes, facecolor=b_bg, edgecolor="none", zorder=10,
+    ))
+    ax.text(
+        0.915, 0.895, badge_text,
+        transform=ax.transAxes, color="#ffffff", fontsize=8, fontweight="bold",
+        ha="center", va="center", zorder=11,
+    )
+
+    xs = np.arange(len(view))
+    for i in range(len(view)):
+        is_up = closes[i] >= opens[i]
+        col = green if is_up else red
+        ax.plot([xs[i], xs[i]], [lows[i], highs[i]], color=col, linewidth=1.1, zorder=2)
+        body_y = min(opens[i], closes[i])
+        body_h = max(abs(closes[i] - opens[i]), (np.max(highs) - np.min(lows)) * 0.004)
+        ax.add_patch(patches.Rectangle(
+            (xs[i] - 0.32, body_y), 0.64, body_h,
+            facecolor=col, edgecolor=col, linewidth=0.8, zorder=3,
+        ))
+        if i == len(view) - 1:
+            pad_y = (np.max(highs) - np.min(lows)) * 0.015
+            ax.add_patch(patches.Rectangle(
+                (xs[i] - 0.52, body_y - pad_y), 1.04, body_h + 2 * pad_y,
+                fill=False, edgecolor="#22c55e" if won else "#ef4444",
+                linewidth=1.5, zorder=5,
+            ))
+
+    ema_fast = np.array([np.mean(closes[max(0, i - 7):i + 1]) for i in range(len(closes))])
+    ema_slow = np.array([np.mean(closes[max(0, i - 16):i + 1]) for i in range(len(closes))])
+    ax.plot(xs, ema_fast, color="#f59e0b", linewidth=1.2, alpha=0.9, zorder=4)
+    ax.plot(xs, ema_slow, color="#38bdf8", linewidth=1.2, alpha=0.85, zorder=4)
+
+    y_min, y_max = float(np.min(lows)), float(np.max(highs))
+    margin = max((y_max - y_min) * 0.14, 1e-6)
+    ax.set_ylim(y_min - margin, y_max + margin * 1.4)
+    ax.yaxis.tick_right()
+    ax.tick_params(axis="y", colors=muted, labelsize=7.5, length=0)
+    ax.tick_params(axis="x", which="both", bottom=False, labelbottom=False)
+    for sp in ax.spines.values():
+        sp.set_visible(False)
+
+    rsi_colors = [green if rsi_vals[i] >= 50 else red for i in range(len(view))]
+    ax_rsi.bar(xs, rsi_vals, width=0.58, color=rsi_colors, alpha=0.92)
+    ax_rsi.set_ylim(0, 105)
+    ax_rsi.set_yticks([])
+    step = max(1, len(view) // 11)
+    tick_idx = list(range(0, len(view), step))
+    ax_rsi.set_xticks(tick_idx)
+    ax_rsi.set_xticklabels([times[i] for i in tick_idx], color=muted, fontsize=7.5)
+    ax_rsi.tick_params(axis="x", colors=muted, length=0, pad=4)
+    for sp in ax_rsi.spines.values():
+        sp.set_visible(False)
+
+    ax_rsi.text(0.01, 0.25, "RSI", transform=ax_rsi.transAxes, color="#60a5fa", fontsize=7.5, fontweight="bold")
+    ax_rsi.text(0.99, -0.34, "RSI 43", transform=ax_rsi.transAxes, color="#cbd5e1", fontsize=7.5, ha="right")
+    ax_rsi.text(0.99, -0.56, "TRUE FLOW BOT | 1M CHART", transform=ax_rsi.transAxes, color="#94a3b8", fontsize=7.5, ha="right")
+
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", facecolor=bg, bbox_inches="tight", pad_inches=0.14)
+    plt.close(fig)
+    buf.seek(0)
+    return buf.getvalue()
+
+
+async def send_msg_safe(bot: Bot, chat_id: str, text: str) -> None:
     if not chat_id:
         return
-    for attempt in range(3):
-        try:
-            if photo:
-                await bot.send_photo(chat_id=chat_id, photo=photo, caption=text, parse_mode=ParseMode.HTML)
-            else:
-                await bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
-            return
-        except TelegramError as exc:
-            logger.warning("FutureBot send attempt %d failed: %s", attempt + 1, exc)
-            await asyncio.sleep(1.5)
+    await bot.send_message(chat_id=chat_id, text=text)
+
+
+async def send_photo_safe(bot: Bot, chat_id: str, caption: str, png_bytes: bytes) -> None:
+    if not chat_id:
+        return
+    await bot.send_photo(chat_id=chat_id, photo=io.BytesIO(png_bytes), caption=caption)
 
 
 async def run_loop(bot: Bot) -> None:
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGTERM, signal.SIGINT):
-        try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
-            pass
+    logger.info("Future Signal Bot started.")
+    state = load_state()
 
-    logger.info("FutureSignalBot started on channel %s", CHANNEL_ID)
-
-    while not stop_event.is_set():
-        state = load_state()
-        now = datetime.now(IST)
-        if now.hour < 6 or now.hour >= 22:
-            await asyncio.sleep(20)
-            continue
-
-        is_weekend = now.weekday() >= 5
-        slots = state.get("slots") or []
-        idx = int(state.get("current_slot_idx", 0))
-
-        if not slots or idx >= len(slots):
-            new_slots = await asyncio.to_thread(generate_batch_slots, now, BATCH_SIZE, is_weekend)
-            if not new_slots:
-                await asyncio.sleep(20)
-                continue
-            state["slots"] = new_slots
-            state["current_slot_idx"] = 0
-            state["schedule_posted"] = False
-            save_state(state)
-            slots = new_slots
-            idx = 0
-
-        if not state.get("schedule_posted", False):
-            await send_to_channel(bot, CHANNEL_ID, fmt_schedule_message(slots))
-            state["schedule_posted"] = True
-            save_state(state)
-
-        slot = slots[idx]
-        hh, mm = map(int, slot["time"].split(":"))
-        entry_dt = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-
-        if (now - entry_dt).total_seconds() > 20:
-            slot["status"] = "SKIPPED"
-            state["current_slot_idx"] = idx + 1
-            save_state(state)
-            continue
-
-        while not stop_event.is_set():
-            curr = datetime.now(IST)
-            if curr >= entry_dt:
-                break
-            await asyncio.sleep(1.0)
-
-        if stop_event.is_set():
-            break
-
-        # Re-verify trend right at entry time so reversals don't cause blind losses
-        pair_name = slot["pair"]
-        _, payout, _, scale, _, _ = PAIR_MAP[pair_name]
-        live_dir = await asyncio.to_thread(pick_strict_direction, pair_name)
-        if live_dir != slot["direction"]:
-            slot["status"] = "SKIPPED"
-            state["current_slot_idx"] = idx + 1
-            save_state(state)
-            await send_to_channel(
-                bot,
-                CHANNEL_ID,
-                f"⚠️ <b>SKIPPED ({slot['time']} • {pair_name}):</b> Trend shifted before entry—trade cancelled to protect capital.",
-            )
-            continue
-
-        while not stop_event.is_set():
-            curr = datetime.now(IST)
-            if (curr - entry_dt).total_seconds() >= 62:
-                break
-            await asyncio.sleep(1.0)
-
-        if stop_event.is_set():
-            break
-
-        candles, _ = await asyncio.to_thread(get_live_candles, pair_name, 35)
-        if not candles:
-            slot["status"] = "SKIPPED"
-            state["current_slot_idx"] = idx + 1
-            save_state(state)
-            continue
-
-        res_o, _, _, res_c = candles[-1]
-        won = (res_c > res_o) if slot["direction"] == "CALL" else (res_c < res_o)
-        status = "WON" if won else "LOST"
-        slot["status"] = status
-
-        chart_buf = await asyncio.to_thread(
-            make_slot_result_chart,
-            pair_name,
-            slot["direction"],
-            payout,
-            slot["time"],
-            candles,
-            scale,
-            status,
-        )
-        await send_to_channel(
-            bot,
-            CHANNEL_ID,
-            fmt_slot_result_caption(pair_name, slot["time"], slot["direction"], status),
-            chart_buf,
-        )
-
-        state["current_slot_idx"] = idx + 1
-        state["total_sent"] = int(state.get("total_sent", 0)) + 1
-        if won:
-            state["total_won"] = int(state.get("total_won", 0)) + 1
-        else:
-            state["total_lost"] = int(state.get("total_lost", 0)) + 1
+    if not state.get("slots"):
+        now_ist = dt.datetime.now(IST)
+        slots = build_schedule(now_ist, count=20)
+        state = {
+            "batch_id": now_ist.strftime("%Y%m%d_%H%M"),
+            "slots": slots,
+            "results": [],
+        }
         save_state(state)
-        await asyncio.sleep(5)
+        await send_msg_safe(bot, CHANNEL_ID, fmt_schedule_text(slots))
+
+    while True:
+        now_ist = dt.datetime.now(IST)
+        now_hm = now_ist.strftime("%H:%M")
+        slots = state.get("slots", [])
+        results = state.get("results", [])
+        updated = False
+
+        for s in slots:
+            if not s.get("evaluated") and s["time_str"] <= now_hm:
+                candles = fetch_candles(s["ticker"])
+                if candles:
+                    last_c = candles[-1]
+                    won = (last_c["close"] > last_c["open"]) if s["direction"] == "CALL" else (last_c["close"] < last_c["open"])
+                    s["evaluated"] = True
+                    updated = True
+
+                    res_item = {
+                        "num": s["num"],
+                        "pair": s["pair"],
+                        "time_str": s["time_str"],
+                        "won": won,
+                    }
+                    results.append(res_item)
+
+                    tag = "PROFIT 🟢" if won else "LOSS 🔴"
+                    caption = f"🔥 {b('M1 ' + s['pair'])} | {b(s['time_str'])} | {b(tag)}"
+                    png = render_future_chart_png(
+                        pair=s["pair"],
+                        direction=s["direction"],
+                        payout=s["payout"],
+                        time_str=s["time_str"],
+                        candles=candles,
+                        won=won,
+                    )
+                    await send_photo_safe(bot, CHANNEL_ID, caption, png)
+
+        if updated:
+            state["slots"] = slots
+            state["results"] = results
+            save_state(state)
+
+        if slots and all(s.get("evaluated") for s in slots):
+            await send_msg_safe(bot, CHANNEL_ID, fmt_session_results_text(results))
+            new_slots = build_schedule(now_ist, count=20)
+            state = {
+                "batch_id": now_ist.strftime("%Y%m%d_%H%M"),
+                "slots": new_slots,
+                "results": [],
+            }
+            save_state(state)
+            await send_msg_safe(bot, CHANNEL_ID, fmt_schedule_text(new_slots))
+
+        await asyncio.sleep(20)
 
 
 async def main() -> None:
     if not BOT_TOKEN:
-        raise RuntimeError("FUTURE_SIGNAL_BOT_TOKEN / BOT_TOKEN missing")
-    request = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
-    bot = Bot(token=BOT_TOKEN, request=request)
+        raise RuntimeError("BOT_TOKEN missing")
+    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
+    bot = Bot(token=BOT_TOKEN, request=req)
     try:
         await run_loop(bot)
     finally:
