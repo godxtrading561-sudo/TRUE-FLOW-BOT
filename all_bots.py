@@ -16,8 +16,24 @@ logging.basicConfig(
 logger = logging.getLogger("all_bots_controller")
 
 BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
-CHANNEL_ID = (os.getenv("CHANNEL_ID") or "").strip()
 ADMIN_ID = (os.getenv("ADMIN_ID") or "").strip()
+
+FALLBACK_CHANNEL_ID = (os.getenv("CHANNEL_ID") or "").strip()
+AUTO_CHANNEL_ID = (
+    os.getenv("AUTO_SIGNAL_BOT_CHANNEL_ID")
+    or FALLBACK_CHANNEL_ID
+    or ""
+).strip()
+FUTURE_CHANNEL_ID = (
+    os.getenv("FUTURE_SIGNAL_BOT_CHANNEL_ID")
+    or FALLBACK_CHANNEL_ID
+    or ""
+).strip()
+FOREX_CHANNEL_ID = (
+    os.getenv("FOREX_CHANNEL_ID")
+    or FALLBACK_CHANNEL_ID
+    or ""
+).strip()
 
 
 async def _run_guarded(name: str, runner, bot: Bot) -> None:
@@ -32,8 +48,7 @@ async def _run_guarded(name: str, runner, bot: Bot) -> None:
 async def main() -> None:
     if not BOT_TOKEN:
         raise RuntimeError("BOT_TOKEN missing")
-    if not CHANNEL_ID:
-        logger.warning("CHANNEL_ID missing in environment.")
+
     if ADMIN_ID:
         logger.info("Controller ADMIN_ID configured: %s", ADMIN_ID)
 
@@ -41,10 +56,16 @@ async def main() -> None:
     futuresignalbot.BOT_TOKEN = BOT_TOKEN
     forexbot.BOT_TOKEN = BOT_TOKEN
 
-    if CHANNEL_ID:
-        autosignalbot.CHANNEL_ID = CHANNEL_ID
-        futuresignalbot.CHANNEL_ID = CHANNEL_ID
-        forexbot.CHANNEL_ID = CHANNEL_ID
+    autosignalbot.CHANNEL_ID = AUTO_CHANNEL_ID
+    futuresignalbot.CHANNEL_ID = FUTURE_CHANNEL_ID
+    forexbot.CHANNEL_ID = FOREX_CHANNEL_ID
+
+    if not AUTO_CHANNEL_ID:
+        logger.warning("AUTO_SIGNAL_BOT_CHANNEL_ID missing in environment.")
+    if not FUTURE_CHANNEL_ID:
+        logger.warning("FUTURE_SIGNAL_BOT_CHANNEL_ID missing in environment.")
+    if not FOREX_CHANNEL_ID:
+        logger.warning("FOREX_CHANNEL_ID missing in environment.")
 
     req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
     bot = Bot(token=BOT_TOKEN, request=req)
