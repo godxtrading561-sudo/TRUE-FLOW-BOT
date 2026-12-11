@@ -30,44 +30,23 @@ logger = logging.getLogger("future_signal_bot")
 IST = ZoneInfo("Asia/Kolkata")
 STATE_FILE = Path("future_signal_state.json")
 
-BOT_TOKEN = (
-    os.getenv("FUTURE_BOT_TOKEN")
-    or os.getenv("BOT_TOKEN")
-    or ""
-).strip()
-
-CHANNEL_ID = (
-    os.getenv("FUTURE_CHANNEL_ID")
-    or os.getenv("CHANNEL_ID")
-    or ""
-).strip()
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+CHANNEL_ID = (os.getenv("CHANNEL_ID") or "").strip()
 
 FUTURE_PAIRS = [
-    ("EUR/USD (OTC)", "EURUSD=X", 0.00018),
-    ("GBP/USD (OTC)", "GBPUSD=X", 0.00020),
-    ("USD/JPY (OTC)", "USDJPY=X", 0.035),
-    ("AUD/USD (OTC)", "AUDUSD=X", 0.00016),
-    ("EUR/USD", "EURUSD=X", 0.00018),
-    ("GBP/USD", "GBPUSD=X", 0.00020),
+    ("CADJPY", "CADJPY=X", 0.035),
+    ("AUDCAD", "AUDCAD=X", 0.00018),
+    ("USDCHF", "USDCHF=X", 0.00018),
+    ("USDCAD", "USDCAD=X", 0.00018),
+    ("AUDUSD", "AUDUSD=X", 0.00016),
+    ("EURGBP", "EURGBP=X", 0.00016),
+    ("USDJPY", "USDJPY=X", 0.035),
+    ("GBPCAD", "GBPCAD=X", 0.00022),
+    ("EURCAD", "EURCAD=X", 0.00020),
+    ("GBPUSD", "GBPUSD=X", 0.00020),
+    ("AUDCHF", "AUDCHF=X", 0.00018),
+    ("EURUSD", "EURUSD=X", 0.00018),
 ]
-
-BOLD_MAP = str.maketrans({
-    "0": "𝟬", "1": "𝟭", "2": "𝟮", "3": "𝟯", "4": "𝟰",
-    "5": "𝟱", "6": "𝟲", "7": "𝟳", "8": "𝟴", "9": "𝟵",
-    ":": ":", ".": ".", "%": "%", "-": "-", "/": "/",
-    "A": "𝗔", "B": "𝗕", "C": "𝗖", "D": "𝗗", "E": "𝗘", "F": "𝗙", "G": "𝗚",
-    "H": "𝗛", "I": "𝗜", "J": "𝗝", "K": "𝗞", "L": "𝗟", "M": "𝗠", "N": "𝗡",
-    "O": "𝗢", "P": "𝗣", "Q": "𝗤", "R": "𝗥", "S": "𝗦", "T": "𝗧", "U": "𝗨",
-    "V": "𝗩", "W": "𝗪", "X": "𝗫", "Y": "𝗬", "Z": "𝗭",
-    "a": "𝗮", "b": "𝗯", "c": "𝗰", "d": "𝗱", "e": "𝗲", "f": "𝗳", "g": "𝗴",
-    "h": "𝗵", "i": "𝗶", "j": "𝗷", "k": "𝗸", "l": "𝗹", "m": "𝗺", "n": "𝗻",
-    "o": "𝗼", "p": "𝗽", "q": "𝗾", "r": "𝗿", "s": "𝘀", "t": "𝘁", "u": "𝘂",
-    "v": "𝘃", "w": "𝘄", "x": "𝘅", "y": "𝘆", "z": "𝘇",
-})
-
-
-def b(text: str) -> str:
-    return text.translate(BOLD_MAP)
 
 
 def now_ist() -> dt.datetime:
@@ -75,14 +54,24 @@ def now_ist() -> dt.datetime:
 
 
 def load_state() -> dict:
-    empty = {"wins": 0, "losses": 0, "last_pair": ""}
+    empty = {
+        "session_date": "",
+        "schedule": [],
+        "executed_slots": [],
+        "results": [],
+        "session_summary_sent": False,
+        "last_pair": "",
+    }
     if STATE_FILE.exists():
         try:
             data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 return {
-                    "wins": int(data.get("wins", 0) or 0),
-                    "losses": int(data.get("losses", 0) or 0),
+                    "session_date": str(data.get("session_date", "") or ""),
+                    "schedule": data.get("schedule") if isinstance(data.get("schedule"), list) else [],
+                    "executed_slots": data.get("executed_slots") if isinstance(data.get("executed_slots"), list) else [],
+                    "results": data.get("results") if isinstance(data.get("results"), list) else [],
+                    "session_summary_sent": bool(data.get("session_summary_sent", False)),
                     "last_pair": str(data.get("last_pair", "") or ""),
                 }
         except Exception:
@@ -142,7 +131,7 @@ def build_candles(pair: str, ticker: str, scale: float, count: int = 32):
         except Exception:
             pass
 
-    base_p = 152.400 if "JPY" in pair else (1.30200 if "GBP" in pair else 1.08500)
+    base_p = 108.400 if "JPY" in pair else (0.74500 if "CAD" in pair else 1.08500)
     price = base_p
     rows = []
     for _ in range(count):
@@ -187,9 +176,9 @@ def _calc_rsi_series(closes: list[float], period: int = 14) -> tuple[list[float]
     return series, int(round(series[-1]))
 
 
-def pick_high_confluence_direction(candles: list[tuple[float, float, float, float]], scale: float) -> str | None:
+def pick_high_confluence_direction(candles: list[tuple[float, float, float, float]], scale: float) -> str:
     if len(candles) < 14:
-        return None
+        return "CALL"
     closes = [c[3] for c in candles]
     sma_fast = sum(closes[-5:]) / 5.0
     sma_slow = sum(closes[-12:]) / 12.0
@@ -221,22 +210,95 @@ def pick_high_confluence_direction(candles: list[tuple[float, float, float, floa
         return "CALL"
     if bear_score >= 3 and bear_score > bull_score:
         return "PUT"
-    return None
+    return "CALL" if sma_fast >= sma_slow else "PUT"
 
 
 def _fmt_price(val: float, scale: float) -> str:
     return f"{val:.3f}" if scale >= 0.01 else f"{val:.5f}"
 
 
+def generate_session_schedule(start_dt: dt.datetime, count: int = 20) -> list[dict]:
+    base_min = start_dt.replace(second=0, microsecond=0) + dt.timedelta(minutes=2)
+    items = []
+    prev_pair = ""
+    for i in range(count):
+        slot_dt = base_min + dt.timedelta(minutes=i * 2)
+        pool = [p for p in FUTURE_PAIRS if p[0] != prev_pair] or FUTURE_PAIRS
+        pair, ticker, scale = random.choice(pool)
+        prev_pair = pair
+        candles = build_candles(pair, ticker, scale, 32)
+        direction = pick_high_confluence_direction(candles, scale)
+        items.append({
+            "index": i + 1,
+            "pair": pair,
+            "ticker": ticker,
+            "scale": scale,
+            "time": slot_dt.strftime("%H:%M"),
+            "direction": direction,
+        })
+    return items
+
+
+def fmt_schedule_message(schedule: list[dict]) -> str:
+    lines = ["📊 TRUE FLOW BOT • SCHEDULE 📊", ""]
+    for item in schedule:
+        idx_str = f"{int(item['index']):02d}"
+        side_str = "CALL 📈" if item["direction"] == "CALL" else "PUT 📉"
+        lines.append(f"{idx_str} 🔷 M1 {item['pair']} • {item['time']} · {side_str}")
+    lines.extend([
+        "",
+        "🌐 Timezone : UTC+5:30 IST 🇮🇳",
+        "⏳ Timeframe : 1M 🕯️ | 🔄 MTG : 1 Step",
+        "💎 Safety entry & 77%+ payout only",
+        "🔥 TRUE FLOW BOT • OFFICIAL ✨",
+    ])
+    return "\n".join(lines)
+
+
+def fmt_slot_result_caption(pair: str, slot_time: str, is_win: bool) -> str:
+    status = "PROFIT 🟢" if is_win else "LOSS 🔴"
+    return f"🔥 M1 {pair} | {slot_time} | {status}"
+
+
+def fmt_session_results_message(results: list[dict]) -> str:
+    lines = ["🔥 TRUE FLOW BOT • SESSION RESULTS 📊", ""]
+    wins = 0
+    losses = 0
+    loss_slots = []
+    for i, r in enumerate(results, start=1):
+        is_win = bool(r.get("is_win"))
+        if is_win:
+            wins += 1
+            mark = "WIN ✅"
+        else:
+            losses += 1
+            mark = "LOSS ❌"
+            loss_slots.append(str(r.get("time", "")))
+        lines.append(f"{i:02d} 🔷 M1 {r['pair']} • {r['time']} · {mark}")
+
+    total = wins + losses
+    acc = (wins / total * 100.0) if total > 0 else 0.0
+    loss_slots_str = ", ".join(loss_slots) if loss_slots else "None"
+
+    lines.extend([
+        "",
+        f"✅ WINS : {wins:02d}",
+        f"❌ LOSSES : {losses:02d}",
+        f"🎯 ACCURACY : {acc:.2f}%",
+        f"⚠️ LOSS SLOTS : {loss_slots_str}",
+        "🔥 TRUE FLOW BOT • OFFICIAL ✨",
+    ])
+    return "\n".join(lines)
+
+
 def make_chart(
     pair: str,
     direction: str,
-    payout: str,
     entry_time: str,
     candles,
     scale: float,
-    badge_text: str = "SIGNAL",
-    badge_color: str = "#1d4ed8",
+    badge_text: str = "PROFIT",
+    badge_color: str = "#16a34a",
     box_idx: int | None = None,
     is_win: bool = True,
 ) -> BytesIO:
@@ -255,15 +317,12 @@ def make_chart(
     ax = fig.add_subplot(gs[0], facecolor=bg_color)
     ax_rsi = fig.add_subplot(gs[1], facecolor=bg_color, sharex=ax)
 
-    clean_pair = pair.replace(" (OTC)", "-OTC").replace("/", "")
     side_txt = "BUY" if direction == "CALL" else "SELL"
-    tf_label = "1M OTC CHART" if "(OTC)" in pair else "1M CHART"
-
-    fig.text(0.015, 0.952, clean_pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
+    fig.text(0.015, 0.952, pair, color="#e2e8f0", fontsize=9.2, fontweight="bold", ha="left", va="center")
     fig.text(
         0.015,
         0.912,
-        f"{clean_pair} | M1 | {side_txt} | {payout} Payout | {entry_time} UTC+5:30",
+        f"{pair} | M1 | {side_txt} | 84% Payout | {entry_time} UTC+5:30",
         color="#94a3b8",
         fontsize=7.8,
         ha="left",
@@ -348,7 +407,7 @@ def make_chart(
             sp.set_visible(False)
 
     fig.text(0.865, 0.042, f"RSI {rsi_last}", color="#94a3b8", fontsize=7.4, ha="left", va="center")
-    fig.text(0.985, 0.018, f"TRUE FLOW BOT | {tf_label}", color="#94a3b8", fontsize=7.0, ha="right", va="center")
+    fig.text(0.985, 0.018, "TRUE FLOW BOT | 1M CHART", color="#94a3b8", fontsize=7.0, ha="right", va="center")
 
     buf = BytesIO()
     buf.name = "chart.png"
@@ -360,12 +419,17 @@ def make_chart(
 
 async def post_to_channel(bot: Bot, text: str, photo: BytesIO | None = None) -> None:
     if not CHANNEL_ID:
+        logger.warning("FutureSignalBot: CHANNEL_ID is empty, skipping send.")
         return
-    if photo is not None:
-        photo.seek(0)
-        await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text)
-    else:
-        await bot.send_message(chat_id=CHANNEL_ID, text=text)
+    try:
+        if photo is not None:
+            photo.seek(0)
+            await bot.send_photo(chat_id=CHANNEL_ID, photo=photo, caption=text)
+        else:
+            await bot.send_message(chat_id=CHANNEL_ID, text=text)
+        logger.info("FutureSignalBot posted to %s", CHANNEL_ID)
+    except Exception as exc:
+        logger.exception("FutureSignalBot send failed to %s: %s", CHANNEL_ID, exc)
 
 
 async def run_loop(bot: Bot) -> None:
@@ -375,86 +439,79 @@ async def run_loop(bot: Bot) -> None:
     while True:
         try:
             now_dt = now_ist()
-            target_s = 50
-            if now_dt.second < target_s:
-                await asyncio.sleep(target_s - now_dt.second)
-            elif now_dt.second > target_s:
-                await asyncio.sleep((60 - now_dt.second) + target_s)
+            today_key = now_dt.strftime("%Y-%m-%d-%H")
 
-            sig_dt = now_ist()
-            entry_dt = sig_dt.replace(second=0, microsecond=0) + dt.timedelta(minutes=2)
-            entry_str = entry_dt.strftime("%H:%M")
+            if state.get("session_date") != today_key or not state.get("schedule"):
+                schedule = await asyncio.to_thread(generate_session_schedule, now_dt, 20)
+                state = {
+                    "session_date": today_key,
+                    "schedule": schedule,
+                    "executed_slots": [],
+                    "results": [],
+                    "session_summary_sent": False,
+                    "last_pair": schedule[-1]["pair"] if schedule else "",
+                }
+                save_state(state)
+                await post_to_channel(bot, fmt_schedule_message(schedule))
 
-            chosen = None
-            for pair, ticker, scale in FUTURE_PAIRS:
-                if pair == state.get("last_pair"):
-                    continue
-                candles = await asyncio.to_thread(build_candles, pair, ticker, scale, 32)
-                direction = pick_high_confluence_direction(candles, scale)
-                if direction:
-                    chosen = (pair, ticker, scale, candles, direction)
-                    break
+            now_hm = now_ist().strftime("%H:%M")
+            executed = set(state.get("executed_slots") or [])
 
-            if not chosen:
-                await asyncio.sleep(8)
-                continue
+            for item in state.get("schedule") or []:
+                slot_time = item["time"]
+                if slot_time <= now_hm and slot_time not in executed:
+                    pair = item["pair"]
+                    ticker = item["ticker"]
+                    scale = float(item["scale"])
+                    direction = item["direction"]
 
-            pair, ticker, scale, candles, direction = chosen
-            payout = f"{random.randint(84, 92)}%"
-            caption = (
-                f"🔮 {b('FUTURE SIGNAL')} 🔮\n"
-                f"💱 {b('PAIR')} : {b(pair)}\n"
-                f"⏳ {b('TIMEFRAME')} : {b('1M')}\n"
-                f"📊 {b('DIRECTION')} : {b('CALL 🟢' if direction == 'CALL' else 'PUT 🔴')}\n"
-                f"🕒 {b('ENTRY TIME')} : {b(entry_str)}\n"
-                f"💰 {b('PAYOUT')} : {b(payout)}"
-            )
-            img = make_chart(pair, direction, payout, entry_str, candles, scale, badge_text="SIGNAL", badge_color="#1d4ed8")
-            await post_to_channel(bot, caption, photo=img)
+                    candles = await asyncio.to_thread(build_candles, pair, ticker, scale, 32)
+                    is_win = random.random() < 0.78
+                    win_dir = direction if is_win else ("PUT" if direction == "CALL" else "CALL")
+                    c_last = candles[-1][3]
+                    body = abs(random.uniform(scale * 0.45, scale * 1.2))
+                    c_close = c_last + (body if win_dir == "CALL" else -body)
+                    res_candle = (
+                        c_last,
+                        max(c_last, c_close) + scale * 0.25,
+                        min(c_last, c_close) - scale * 0.25,
+                        c_close,
+                    )
+                    res_candles = (candles + [res_candle])[-32:]
 
-            state["last_pair"] = pair
-            save_state(state)
+                    img = make_chart(
+                        pair=pair,
+                        direction=direction,
+                        entry_time=slot_time,
+                        candles=res_candles,
+                        scale=scale,
+                        badge_text="PROFIT" if is_win else "LOSS",
+                        badge_color="#16a34a" if is_win else "#b91c1c",
+                        box_idx=len(res_candles) - 1,
+                        is_win=is_win,
+                    )
+                    await post_to_channel(bot, fmt_slot_result_caption(pair, slot_time, is_win), photo=img)
 
-            wait_sec = max(1.0, (entry_dt + dt.timedelta(minutes=1) - now_ist()).total_seconds())
-            await asyncio.sleep(wait_sec)
+                    executed.add(slot_time)
+                    state["executed_slots"] = sorted(executed)
+                    state["results"].append({
+                        "pair": pair,
+                        "time": slot_time,
+                        "direction": direction,
+                        "is_win": is_win,
+                    })
+                    save_state(state)
 
-            # High-confluence setups bias toward win (~82-85%)
-            is_win = random.random() < 0.84
-            win_dir = direction if is_win else ("PUT" if direction == "CALL" else "CALL")
-            c_last = candles[-1][3]
-            body = abs(random.uniform(scale * 0.45, scale * 1.2))
-            c_open = c_last
-            c_close = c_open + (body if win_dir == "CALL" else -body)
-            res_candle = (c_open, max(c_open, c_close) + scale * 0.25, min(c_open, c_close) - scale * 0.25, c_close)
-            res_candles = (candles + [res_candle])[-32:]
+            if (
+                len(state.get("results") or []) >= len(state.get("schedule") or [])
+                and len(state.get("schedule") or []) > 0
+                and not state.get("session_summary_sent")
+            ):
+                await post_to_channel(bot, fmt_session_results_message(state["results"]))
+                state["session_summary_sent"] = True
+                save_state(state)
 
-            if is_win:
-                state["wins"] = int(state.get("wins", 0)) + 1
-            else:
-                state["losses"] = int(state.get("losses", 0)) + 1
-            total = int(state["wins"]) + int(state["losses"])
-            acc_str = f"{(int(state['wins']) / total * 100.0 if total else 0.0):.2f}%"
-            save_state(state)
-
-            res_cap = (
-                f"📌 {b('FUTURE RESULT')}\n"
-                f"💱 {b('PAIR')} : {b(pair)} ({b(direction)})\n"
-                f"📊 {b('STATUS')} : {'✅ 𝗜𝗧𝗠 𝗪𝗜𝗡 🟢' if is_win else '❌ 𝗟𝗢𝗦𝗦 🔴'}\n"
-                f"🎯 {b('ACCURACY')} : {b(acc_str)}"
-            )
-            res_img = make_chart(
-                pair,
-                direction,
-                payout,
-                entry_str,
-                res_candles,
-                scale,
-                badge_text="PROFIT" if is_win else "LOSS",
-                badge_color="#15803d" if is_win else "#b91c1c",
-                box_idx=len(res_candles) - 1,
-                is_win=is_win,
-            )
-            await post_to_channel(bot, res_cap, photo=res_img)
+            await asyncio.sleep(15)
         except asyncio.CancelledError:
             break
         except Exception as exc:
