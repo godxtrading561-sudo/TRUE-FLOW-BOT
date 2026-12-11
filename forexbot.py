@@ -101,7 +101,9 @@ def load_state() -> dict:
 
 
 def save_state(state: dict) -> None:
-    STATE_FILE.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp = STATE_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    tmp.replace(STATE_FILE)
 
 
 def stitch_candles(candles: list[tuple[float, float, float, float]], scale: float):
@@ -222,6 +224,9 @@ def make_chart(
     badge_color: str = "#1d4ed8",
     box_idx: int | None = None,
     is_win: bool = True,
+    entry_price: float | None = None,
+    sl_price: float | None = None,
+    tp_price: float | None = None,
 ) -> BytesIO:
     bg_color = "#05070a"
     fig = plt.figure(figsize=(12.0, 6.2), dpi=160, facecolor=bg_color)
@@ -280,10 +285,11 @@ def make_chart(
     highs = [c[1] for c in candles]
     closes = [c[3] for c in candles]
 
-    raw_span = max(highs) - min(lows)
+    extra_vals = [v for v in (entry_price, sl_price, tp_price) if v is not None]
+    raw_span = max(highs + extra_vals) - min(lows + extra_vals)
     span = max(raw_span, scale * 2.0, 1e-6)
-    y_min = min(lows) - span * 0.12
-    y_max = max(highs) + span * 0.12
+    y_min = min(lows + extra_vals) - span * 0.12
+    y_max = max(highs + extra_vals) + span * 0.12
 
     ax.set_ylim(y_min, y_max)
     ax.set_xlim(-0.5, len(candles) - 0.5)
@@ -309,6 +315,46 @@ def make_chart(
                 linewidth=0.85,
                 zorder=3,
             )
+        )
+
+    if entry_price is not None:
+        ax.axhline(entry_price, color="#38bdf8", linestyle="--", linewidth=1.25, alpha=0.95, zorder=5)
+        ax.text(
+            0.008,
+            entry_price,
+            f" ENTRY {_fmt_price(entry_price, scale)} ",
+            color="#38bdf8",
+            fontsize=7.2,
+            fontweight="bold",
+            va="bottom",
+            ha="left",
+            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#38bdf8", alpha=0.9),
+        )
+    if tp_price is not None:
+        ax.axhline(tp_price, color="#22c55e", linestyle=":", linewidth=1.25, alpha=0.95, zorder=5)
+        ax.text(
+            0.008,
+            tp_price,
+            f" TP {_fmt_price(tp_price, scale)} ",
+            color="#22c55e",
+            fontsize=7.2,
+            fontweight="bold",
+            va="bottom",
+            ha="left",
+            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#22c55e", alpha=0.9),
+        )
+    if sl_price is not None:
+        ax.axhline(sl_price, color="#ef4444", linestyle=":", linewidth=1.25, alpha=0.95, zorder=5)
+        ax.text(
+            0.008,
+            sl_price,
+            f" SL {_fmt_price(sl_price, scale)} ",
+            color="#ef4444",
+            fontsize=7.2,
+            fontweight="bold",
+            va="top",
+            ha="left",
+            bbox=dict(boxstyle="round,pad=0.15", facecolor="#05070a", edgecolor="#ef4444", alpha=0.9),
         )
 
     if box_idx is not None and 0 <= box_idx < len(candles):
@@ -409,7 +455,13 @@ def fmt_price(price: float, decimals: int) -> str:
     return b(f"{price:.{decimals}f}")
 
 
-def create_distant_limit_order(pair_name: str, ticker: str, decimals: int, scale: float, candles: list[tuple[float, float, float, float]]) -> dict | None:
+def create_distant_limit_order(
+    pair_name: str,
+    ticker: str,
+    decimals: int,
+    scale: float,
+    candles: list[tuple[float, float, float, float]],
+) -> dict | None:
     cur_price = candles[-1][3]
     highs = [c[1] for c in candles[-25:]]
     lows = [c[2] for c in candles[-25:]]
@@ -579,6 +631,9 @@ async def run_loop(bot: Bot) -> None:
                 badge_color="#1d4ed8",
                 box_idx=None,
                 is_win=True,
+                entry_price=float(order["entry_price"]),
+                sl_price=float(order["sl_price"]),
+                tp_price=float(order["tp_price"]),
             )
             await send_photo_safe(bot, CHANNEL_ID, fmt_pending_signal_text(order), png_io)
             await asyncio.sleep(10)
@@ -606,6 +661,9 @@ async def run_loop(bot: Bot) -> None:
                     badge_color="#1d4ed8",
                     box_idx=len(candles) - 1,
                     is_win=True,
+                    entry_price=float(active["entry_price"]),
+                    sl_price=float(active["sl_price"]),
+                    tp_price=float(active["tp_price"]),
                 )
                 await send_photo_safe(bot, CHANNEL_ID, fmt_activated_text(active), png_io)
 
@@ -622,6 +680,9 @@ async def run_loop(bot: Bot) -> None:
                         badge_color="#15803d",
                         box_idx=len(candles) - 1,
                         is_win=True,
+                        entry_price=float(active["entry_price"]),
+                        sl_price=float(active["sl_price"]),
+                        tp_price=float(active["tp_price"]),
                     )
                     await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_io)
                     state["history"].append({**active, "result": "TP"})
@@ -639,6 +700,9 @@ async def run_loop(bot: Bot) -> None:
                         badge_color="#b91c1c",
                         box_idx=len(candles) - 1,
                         is_win=False,
+                        entry_price=float(active["entry_price"]),
+                        sl_price=float(active["sl_price"]),
+                        tp_price=float(active["tp_price"]),
                     )
                     await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_io)
                     state["history"].append({**active, "result": "SL"})
@@ -659,6 +723,9 @@ async def run_loop(bot: Bot) -> None:
                     badge_color="#15803d",
                     box_idx=len(candles) - 1,
                     is_win=True,
+                    entry_price=float(active["entry_price"]),
+                    sl_price=float(active["sl_price"]),
+                    tp_price=float(active["tp_price"]),
                 )
                 await send_photo_safe(bot, CHANNEL_ID, fmt_tp_hit_text(active), res_io)
                 state["history"].append({**active, "result": "TP"})
@@ -676,6 +743,9 @@ async def run_loop(bot: Bot) -> None:
                     badge_color="#b91c1c",
                     box_idx=len(candles) - 1,
                     is_win=False,
+                    entry_price=float(active["entry_price"]),
+                    sl_price=float(active["sl_price"]),
+                    tp_price=float(active["tp_price"]),
                 )
                 await send_photo_safe(bot, CHANNEL_ID, fmt_sl_hit_text(active), res_io)
                 state["history"].append({**active, "result": "SL"})
