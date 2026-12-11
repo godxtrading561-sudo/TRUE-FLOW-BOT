@@ -1,189 +1,239 @@
 {
+  "batch_id": "20261211_1347",
   "slots": [
     {
-      "index": 1,
-      "pair": "AUD/CHF",
-      "code": "AUDCHF",
-      "time": "20:16",
+      "num": "01",
+      "pair": "CADJPY",
+      "ticker": "CADJPY=X",
+      "time_str": "13:48",
+      "direction": "PUT",
+      "payout": 88,
+      "base_p": 108.5,
+      "scale": 0.035,
+      "evaluated": true
+    },
+    {
+      "num": "02",
+      "pair": "AUDCAD",
+      "ticker": "AUDCAD=X",
+      "time_str": "13:50",
+      "direction": "PUT",
+      "payout": 85,
+      "base_p": 0.9434,
+      "scale": 0.00018,
+      "evaluated": true
+    },
+    {
+      "num": "03",
+      "pair": "USDCHF",
+      "ticker": "USDCHF=X",
+      "time_str": "13:53",
       "direction": "CALL",
-      "payout": "83%",
-      "status": "LOSS"
+      "payout": 86,
+      "base_p": 0.882,
+      "scale": 0.00022,
+      "evaluated": false
     },
     {
-      "index": 2,
-      "pair": "GBP/JPY",
-      "code": "GBPJPY",
-      "time": "20:20",
-      "direction": "PUT",
-      "payout": "88%",
-      "status": "LOSS"
-    },
-    {
-      "index": 3,
-      "pair": "USD/CHF",
-      "code": "USDCHF",
-      "time": "20:24",
+      "num": "04",
+      "pair": "USDCAD",
+      "ticker": "USDCAD=X",
+      "time_str": "13:56",
       "direction": "CALL",
-      "payout": "87%",
-      "status": "WIN"
+      "payout": 84,
+      "base_p": 1.385,
+      "scale": 0.00025,
+      "evaluated": false
     },
     {
-      "index": 4,
-      "pair": "CHF/JPY",
-      "code": "CHFJPY",
-      "time": "20:27",
-      "direction": "PUT",
-      "payout": "84%",
-      "status": "LOSS"
-    },
-    {
-      "index": 5,
-      "pair": "AUD/CHF",
-      "code": "AUDCHF",
-      "time": "20:31",
+      "num": "05",
+      "pair": "AUDUSD",
+      "ticker": "AUDUSD=X",
+      "time_str": "13:58",
       "direction": "CALL",
-      "payout": "86%",
-      "status": "PENDING"
+      "payout": 85,
+      "base_p": 0.658,
+      "scale": 0.00018,
+      "evaluated": false
     },
     {
-      "index": 6,
-      "pair": "EUR/CAD",
-      "code": "EURCAD",
-      "time": "20:33",
-      "direction": "PUT",
-      "payout": "88%",
-      "status": "PENDING"
-    },
-    {
-      "index": 7,
-      "pair": "AUD/USD",
-      "code": "AUDUSD",
-      "time": "20:38",
-      "direction": "PUT",
-      "payout": "83%",
-      "status": "PENDING"
-    },
-    {
-      "index": 8,
-      "pair": "GBP/USD",
-      "code": "GBPUSD",
-      "time": "20:42",
-      "direction": "PUT",
-      "payout": "86%",
-      "status": "PENDING"
-    },
-    {
-      "index": 9,
-      "pair": "CHF/JPY",
-      "code": "CHFJPY",
-      "time": "20:44",
-      "direction": "PUT",
-      "payout": "86%",
-      "status": "PENDING"
-    },
-    {
-      "index": 10,
-      "pair": "GBP/AUD",
-      "code": "GBPAUD",
-      "time": "20:49",
-      "direction": "PUT",
-      "payout": "85%",
-      "status": "PENDING"
-    },
-    {
-      "index": 11,
-      "pair": "EUR/CAD",
-      "code": "EURCAD",
-      "time": "20:51",
+      "num": "06",
+      "pair": "EURGBP",
+      "ticker": "EURGBP=X",
+      "time_str": "14:01",
       "direction": "CALL",
-      "payout": "87%",
-      "status": "PENDING"
+      "payout": 83,
+      "base_p": 0.834,
+      "scale": 0.00018,
+      "evaluated": false
     },
     {
-      "index": 12,
-      "pair": "GBP/JPY",
-      "code": "GBPJPY",
-      "time": "20:55",
-      "direction": "PUT",
-      "payout": "90%",
-      "status": "PENDING"
-    },
-    {
-      "index": 13,
-      "pair": "AUD/USD",
-      "code": "AUDUSD",
-      "time": "20:57",
-      "direction": "PUT",
-      "payout": "86%",
-      "status": "PENDING"
-    },
-    {
-      "index": 14,
-      "pair": "GBP/USD",
-      "code": "GBPUSD",
-      "time": "21:00",
-      "direction": "PUT",
-      "payout": "88%",
-      "status": "PENDING"
-    },
-    {
-      "index": 15,
-      "pair": "GBP/JPY",
-      "code": "GBPJPY",
-      "time": "21:05",
-      "direction": "PUT",
-      "payout": "90%",
-      "status": "PENDING"
-    },
-    {
-      "index": 16,
-      "pair": "AUD/CAD",
-      "code": "AUDCAD",
-      "time": "21:09",
+      "num": "07",
+      "pair": "USDJPY",
+      "ticker": "USDJPY=X",
+      "time_str": "14:04",
       "direction": "CALL",
-      "payout": "87%",
-      "status": "PENDING"
+      "payout": 86,
+      "base_p": 152.4,
+      "scale": 0.042,
+      "evaluated": false
     },
     {
-      "index": 17,
-      "pair": "AUD/USD",
-      "code": "AUDUSD",
-      "time": "21:11",
-      "direction": "PUT",
-      "payout": "83%",
-      "status": "PENDING"
-    },
-    {
-      "index": 18,
-      "pair": "EUR/USD",
-      "code": "EURUSD",
-      "time": "21:15",
-      "direction": "PUT",
-      "payout": "90%",
-      "status": "PENDING"
-    },
-    {
-      "index": 19,
-      "pair": "USD/CHF",
-      "code": "USDCHF",
-      "time": "21:19",
+      "num": "08",
+      "pair": "GBPCAD",
+      "ticker": "GBPCAD=X",
+      "time_str": "14:06",
       "direction": "CALL",
-      "payout": "84%",
-      "status": "PENDING"
+      "payout": 87,
+      "base_p": 1.798,
+      "scale": 0.00026,
+      "evaluated": false
     },
     {
-      "index": 20,
-      "pair": "GBP/JPY",
-      "code": "GBPJPY",
-      "time": "21:21",
+      "num": "09",
+      "pair": "AUDCHF",
+      "ticker": "AUDCHF=X",
+      "time_str": "14:09",
       "direction": "PUT",
-      "payout": "88%",
-      "status": "PENDING"
+      "payout": 84,
+      "base_p": 0.581,
+      "scale": 0.00018,
+      "evaluated": false
+    },
+    {
+      "num": "10",
+      "pair": "EURCAD",
+      "ticker": "EURCAD=X",
+      "time_str": "14:12",
+      "direction": "CALL",
+      "payout": 85,
+      "base_p": 1.502,
+      "scale": 0.00025,
+      "evaluated": false
+    },
+    {
+      "num": "11",
+      "pair": "GBPUSD",
+      "ticker": "GBPUSD=X",
+      "time_str": "14:14",
+      "direction": "CALL",
+      "payout": 86,
+      "base_p": 1.29859,
+      "scale": 0.0002,
+      "evaluated": false
+    },
+    {
+      "num": "12",
+      "pair": "CADJPY",
+      "ticker": "CADJPY=X",
+      "time_str": "14:17",
+      "direction": "PUT",
+      "payout": 88,
+      "base_p": 108.5,
+      "scale": 0.035,
+      "evaluated": false
+    },
+    {
+      "num": "13",
+      "pair": "AUDCAD",
+      "ticker": "AUDCAD=X",
+      "time_str": "14:20",
+      "direction": "PUT",
+      "payout": 85,
+      "base_p": 0.9434,
+      "scale": 0.00018,
+      "evaluated": false
+    },
+    {
+      "num": "14",
+      "pair": "USDCHF",
+      "ticker": "USDCHF=X",
+      "time_str": "14:22",
+      "direction": "CALL",
+      "payout": 86,
+      "base_p": 0.882,
+      "scale": 0.00022,
+      "evaluated": false
+    },
+    {
+      "num": "15",
+      "pair": "USDCAD",
+      "ticker": "USDCAD=X",
+      "time_str": "14:25",
+      "direction": "CALL",
+      "payout": 84,
+      "base_p": 1.385,
+      "scale": 0.00025,
+      "evaluated": false
+    },
+    {
+      "num": "16",
+      "pair": "AUDUSD",
+      "ticker": "AUDUSD=X",
+      "time_str": "14:28",
+      "direction": "CALL",
+      "payout": 85,
+      "base_p": 0.658,
+      "scale": 0.00018,
+      "evaluated": false
+    },
+    {
+      "num": "17",
+      "pair": "EURGBP",
+      "ticker": "EURGBP=X",
+      "time_str": "14:30",
+      "direction": "CALL",
+      "payout": 83,
+      "base_p": 0.834,
+      "scale": 0.00018,
+      "evaluated": false
+    },
+    {
+      "num": "18",
+      "pair": "USDJPY",
+      "ticker": "USDJPY=X",
+      "time_str": "14:33",
+      "direction": "CALL",
+      "payout": 86,
+      "base_p": 152.4,
+      "scale": 0.042,
+      "evaluated": false
+    },
+    {
+      "num": "19",
+      "pair": "GBPCAD",
+      "ticker": "GBPCAD=X",
+      "time_str": "14:36",
+      "direction": "CALL",
+      "payout": 87,
+      "base_p": 1.798,
+      "scale": 0.00026,
+      "evaluated": false
+    },
+    {
+      "num": "20",
+      "pair": "AUDCHF",
+      "ticker": "AUDCHF=X",
+      "time_str": "14:38",
+      "direction": "PUT",
+      "payout": 84,
+      "base_p": 0.581,
+      "scale": 0.00018,
+      "evaluated": false
     }
   ],
-  "current_slot_idx": 4,
-  "schedule_posted": true,
-  "total_sent": 684,
-  "total_wins": 355,
-  "total_losses": 329
+  "results": [
+    {
+      "num": "01",
+      "pair": "CADJPY",
+      "time_str": "13:48",
+      "won": false
+    },
+    {
+      "num": "02",
+      "pair": "AUDCAD",
+      "time_str": "13:50",
+      "won": false
+    }
+  ]
 }
