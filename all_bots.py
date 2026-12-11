@@ -15,38 +15,47 @@ logging.basicConfig(
 )
 logger = logging.getLogger("all_bots_controller")
 
+BOT_TOKEN = (os.getenv("BOT_TOKEN") or "").strip()
+CHANNEL_ID = (os.getenv("CHANNEL_ID") or "").strip()
 ADMIN_ID = (os.getenv("ADMIN_ID") or "").strip()
 
 
-def _make_bot(token: str) -> Bot | None:
-    token = (token or "").strip()
-    if not token:
-        return None
-    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
-    return Bot(token=token, request=req)
-
-
-async def _run_single(name: str, token: str, runner) -> None:
-    bot = _make_bot(token)
-    if bot is None:
-        logger.warning("%s skipped: token not set.", name)
-        return
+async def _run_guarded(name: str, runner, bot: Bot) -> None:
     try:
         await runner(bot)
-    finally:
-        await bot.shutdown()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        logger.exception("%s crashed: %s", name, exc)
 
 
 async def main() -> None:
+    if not BOT_TOKEN:
+        raise RuntimeError("BOT_TOKEN missing")
+    if not CHANNEL_ID:
+        logger.warning("CHANNEL_ID missing in environment.")
     if ADMIN_ID:
         logger.info("Controller ADMIN_ID configured: %s", ADMIN_ID)
 
-    tasks = [
-        asyncio.create_task(_run_single("AutoSignalBot", autosignalbot.BOT_TOKEN, autosignalbot.run_loop)),
-        asyncio.create_task(_run_single("FutureSignalBot", futuresignalbot.BOT_TOKEN, futuresignalbot.run_loop)),
-        asyncio.create_task(_run_single("ForexBot", forexbot.BOT_TOKEN, forexbot.run_loop)),
-    ]
-    await asyncio.gather(*tasks)
+    autosignalbot.BOT_TOKEN = BOT_TOKEN
+    futuresignalbot.BOT_TOKEN = BOT_TOKEN
+    forexbot.BOT_TOKEN = BOT_TOKEN
+
+    if CHANNEL_ID:
+        autosignalbot.CHANNEL_ID = CHANNEL_ID
+        futuresignalbot.CHANNEL_ID = CHANNEL_ID
+        forexbot.CHANNEL_ID = CHANNEL_ID
+
+    req = HTTPXRequest(connect_timeout=20.0, read_timeout=30.0)
+    bot = Bot(token=BOT_TOKEN, request=req)
+    try:
+        await asyncio.gather(
+            _run_guarded("AutoSignalBot", autosignalbot.run_loop, bot),
+            _run_guarded("FutureSignalBot", futuresignalbot.run_loop, bot),
+            _run_guarded("ForexBot", forexbot.run_loop, bot),
+        )
+    finally:
+        await bot.shutdown()
 
 
 if __name__ == "__main__":
