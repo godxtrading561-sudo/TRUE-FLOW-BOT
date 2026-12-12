@@ -545,7 +545,7 @@ async def run_loop(bot: Bot) -> None:
                 entry_time=entry_str,
                 candles=res_candles,
                 scale=scale,
-                badge_text="PROFIT" if is_w in else "LOSS",
+                badge_text="PROFIT" if is_win else "LOSS",
                 badge_color="#15803d" if is_win else "#b91c1c",
                 box_idx=box_idx,
                 is_win=is_win,
