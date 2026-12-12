@@ -250,25 +250,18 @@ def pick_high_confluence_direction(
     range_last = max(h_last - l_last, 1e-9)
     body_ratio = body_last / range_last
 
-    bull_score = 0
-    if sma_fast > sma_slow:
-        bull_score += 1
-    if rsi_val >= 52:
-        bull_score += 1
-    if bull_count >= 2 and c_last >= o_last:
-        bull_score += 1
-    if body_ratio >= 0.42 and body_last >= scale * 0.25:
-        bull_score += 1
-
-    bear_score = 0
-    if sma_fast < sma_slow:
-        bear_score += 1
-    if rsi_val <= 48:
-        bear_score += 1
-    if bear_count >= 2 and c_last <= o_last:
-        bear_score += 1
-    if body_ratio >= 0.42 and body_last >= scale * 0.25:
-        bear_score += 1
+    bull_score = (
+        (1 if sma_fast > sma_slow else 0)
+        + (1 if rsi_val >= 52 else 0)
+        + (1 if bull_count >= 2 and c_last >= o_last else 0)
+        + (1 if body_ratio >= 0.42 and body_last >= scale * 0.25 else 0)
+    )
+    bear_score = (
+        (1 if sma_fast < sma_slow else 0)
+        + (1 if rsi_val <= 48 else 0)
+        + (1 if bear_count >= 2 and c_last <= o_last else 0)
+        + (1 if body_ratio >= 0.42 and body_last >= scale * 0.25 else 0)
+    )
 
     if bull_score >= 3 and bull_score > bear_score:
         return "CALL"
@@ -279,9 +272,7 @@ def pick_high_confluence_direction(
 
 
 def _fmt_price(val: float, scale: float) -> str:
-    if scale >= 0.01:
-        return f"{val:.3f}"
-    return f"{val:.5f}"
+    return f"{val:.3f}" if scale >= 0.01 else f"{val:.5f}"
 
 
 def make_chart(
@@ -338,16 +329,7 @@ def make_chart(
     )
     fig.patches.append(badge_patch)
     if badge_text:
-        fig.text(
-            0.8865,
-            0.9345,
-            badge_text,
-            color="#ffffff",
-            fontsize=7.8,
-            fontweight="bold",
-            ha="center",
-            va="center",
-        )
+        fig.text(0.8865, 0.9345, badge_text, color="#ffffff", fontsize=7.8, fontweight="bold", ha="center", va="center")
 
     lows = [c[2] for c in candles]
     highs = [c[1] for c in candles]
@@ -362,10 +344,8 @@ def make_chart(
     ax.set_xlim(-0.5, len(candles) - 0.5)
 
     xs = list(range(len(candles)))
-    sma_fast = _sma(closes, 5)
-    sma_slow = _sma(closes, 12)
-    ax.plot(xs, sma_fast, color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
-    ax.plot(xs, sma_slow, color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
+    ax.plot(xs, _sma(closes, 5), color="#f59e0b", linewidth=1.15, alpha=0.92, zorder=4)
+    ax.plot(xs, _sma(closes, 12), color="#38bdf8", linewidth=1.15, alpha=0.85, zorder=4)
 
     for idx, (o, h, l, c) in enumerate(candles):
         bull = c >= o
@@ -373,38 +353,17 @@ def make_chart(
         ax.plot([idx, idx], [l, h], color=col, linewidth=1.45, zorder=2)
         body_h = max(abs(c - o), span * 0.025)
         ax.add_patch(
-            Rectangle(
-                (idx - 0.28, min(o, c)),
-                0.56,
-                body_h,
-                facecolor=col,
-                edgecolor=col,
-                linewidth=0.85,
-                zorder=3,
-            )
+            Rectangle((idx - 0.28, min(o, c)), 0.56, body_h, facecolor=col, edgecolor=col, linewidth=0.85, zorder=3)
         )
 
     if box_idx is not None and 0 <= box_idx < len(candles):
-        bo, bh, bl, bc = candles[box_idx]
+        bo, _, _, bc = candles[box_idx]
         body_top = max(bo, bc)
         body_bot = min(bo, bc)
         pad = max((body_top - body_bot) * 0.16, scale * 0.10)
-        box_top = body_top + pad
-        box_bot = body_bot - pad
-        box_h = max(box_top - box_bot, span * 0.055)
+        box_h = max((body_top + pad) - (body_bot - pad), span * 0.055)
         box_col = "#22c55e" if is_win else "#ef4444"
-
-        ax.add_patch(
-            Rectangle(
-                (box_idx - 0.44, box_bot),
-                0.88,
-                box_h,
-                fill=False,
-                edgecolor=box_col,
-                linewidth=3.5,
-                zorder=6,
-            )
-        )
+        ax.add_patch(Rectangle((box_idx - 0.44, body_bot - pad), 0.88, box_h, fill=False, edgecolor=box_col, linewidth=3.5, zorder=6))
 
     y_ticks = [y_min + (y_max - y_min) * (i / 4.0) for i in range(5)]
     ax.set_yticks(y_ticks)
@@ -419,31 +378,16 @@ def make_chart(
     ax_rsi.axhline(0.0, color="#334155", linewidth=0.8)
     for idx, r_val in enumerate(rsi_series):
         r_col = "#16a34a" if r_val >= 50.0 else "#ef4444"
-        ax_rsi.add_patch(
-            Rectangle(
-                (idx - 0.36, 0.0),
-                0.72,
-                r_val,
-                facecolor=r_col,
-                edgecolor="none",
-                alpha=0.95,
-            )
-        )
+        ax_rsi.add_patch(Rectangle((idx - 0.36, 0.0), 0.72, r_val, facecolor=r_col, edgecolor="none", alpha=0.95))
 
     tick_indices = list(range(0, len(candles), 3))
     now_clock = dt.datetime.strptime(entry_time, "%H:%M")
-    tick_labels = []
-    for idx in tick_indices:
-        offset_min = idx - (len(candles) - 1)
-        dt_lbl = now_clock + dt.timedelta(minutes=offset_min)
-        tick_labels.append(dt_lbl.strftime("%H:%M"))
-
+    tick_labels = [(now_clock + dt.timedelta(minutes=idx - (len(candles) - 1))).strftime("%H:%M") for idx in tick_indices]
     ax_rsi.set_xticks(tick_indices)
     ax_rsi.set_xticklabels(tick_labels, color="#94a3b8", fontsize=7.4)
     ax_rsi.tick_params(axis="x", length=0, pad=5)
     ax_rsi.set_yticks([])
     ax_rsi.tick_params(axis="y", left=False, right=False, labelleft=False, labelright=False)
-
     ax_rsi.text(0.005, 0.22, "RSI", transform=ax_rsi.transAxes, color="#94a3b8", fontsize=7.2, ha="left", va="center")
 
     for axis in (ax, ax_rsi):
@@ -601,7 +545,7 @@ async def run_loop(bot: Bot) -> None:
                 entry_time=entry_str,
                 candles=res_candles,
                 scale=scale,
-                badge_text="PROFIT" if is_win else "LOSS",
+                badge_text="PROFIT" if is_w in else "LOSS",
                 badge_color="#15803d" if is_win else "#b91c1c",
                 box_idx=box_idx,
                 is_win=is_win,
@@ -627,3 +571,4 @@ async def main() -> None:
 
 if __name__ == "__main__":
     asyncio.run(main())
+    
